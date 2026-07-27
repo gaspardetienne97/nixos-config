@@ -29,20 +29,22 @@ let
   # custom/. Blueprint instances are keyed by path relative to blueprints_dir,
   # so "custom/groups-apps.yaml" / "custom/oidc.yaml" stay stable across
   # rebuilds even though the store path changes.
-  customBlueprints = pkgs.runCommand "authentik-custom-blueprints" { } ''
+  #
+  # The tree must contain REAL FILES, never symlinks into other store paths:
+  # BlueprintInstance.retrieve_file() resolves each instance path with
+  # Path.resolve() (dereferencing symlinks) and rejects it unless the RESOLVED
+  # path still starts with blueprints_dir, and clear_failed_blueprints then
+  # deletes any instance whose retrieval fails. A symlinkJoin tree therefore
+  # gets all its instances (bundled defaults included) deleted seconds after
+  # discovery creates them — hence cp -rL below.
+  mergedBlueprints = pkgs.runCommand "authentik-blueprints-merged" { } ''
+    mkdir -p $out
+    cp -rL ${config.services.authentik.authentikComponents.staticWorkdirDeps}/blueprints/. $out/
+    chmod -R u+w $out
     mkdir -p $out/custom
     cp ${pkgs.writeText "groups-apps.yaml" blueprints.groupsApps} $out/custom/groups-apps.yaml
     cp ${pkgs.writeText "oidc.yaml" blueprints.oidc} $out/custom/oidc.yaml
   '';
-  mergedBlueprints = pkgs.symlinkJoin {
-    name = "authentik-blueprints-merged";
-    paths = [
-      # symlinkJoin merges top-level entries: bundled default/, system/, ...
-      # plus our custom/ (no name clash with the bundled tree).
-      "${config.services.authentik.authentikComponents.staticWorkdirDeps}/blueprints"
-      customBlueprints
-    ];
-  };
 in
 
 {
