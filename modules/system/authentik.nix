@@ -1,29 +1,60 @@
-# Authentik Module
-
-{ config
-, lib
-, pkgs
-, authentik-nix
-, ...
-}:
+# Authentik SSO Integration Module
+#
+# This module provides identity and access management using the authentik-nix flake.
+# It configures Authentik with PostgreSQL and Redis backends.
+#
+# Features:
+# - SSO authentication for homelab services
+# - PostgreSQL database backend
+# - Redis cache backend
+# - Email configuration
+# - Security hardening
 
 {
-  imports = [
-    authentik-nix.nixosModules.default
-  ];
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
+let
+  # Blueprint YAML generated from the homelab.services registry.
+  blueprints = import ./authentik-blueprints.nix { inherit lib config; };
+in
+
+{
   options.modules.authentik = {
-    enable = lib.mkEnableOption "authentik service";
+    enable = lib.mkEnableOption "Authentik SSO service";
+
+    domain = lib.mkOption {
+      type = lib.types.str;
+      default = "auth.gaspardetienne.com";
+      description = "Authentik domain";
+    };
+
+    adminEmail = lib.mkOption {
+      type = lib.types.str;
+      default = "gaspardetienne97@users.noreply.github.com";
+      description = "Administrator email address";
+    };
   };
 
   config = lib.mkIf config.modules.authentik.enable {
+
+    # authentik-nix handles user/group creation automatically - do not define them here
+
+    # Main Authentik service configuration using authentik-nix
     services.authentik = {
       enable = true;
-      # The environmentFile needs to be on the target host!
-      # Best use something like sops-nix or agenix to manage it
+      # This file must contain at minimum:
+      #   AUTHENTIK_SECRET_KEY=<64-char random hex>
+      #   AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS=0.0.0.0/0
+      # The trusted proxy CIDRs fix is critical for Cloudflare Tunnel - without it
+      # Authentik sees 127.0.0.1 as client IP and builds broken redirect URLs.
       environmentFile = config.sops.secrets.authentik_env.path;
 
       settings = {
+        # Email configuration
         email = {
           host = "localhost";
           port = 587;
@@ -31,10 +62,80 @@
           use_tls = true;
           use_ssl = false;
           from = "mail@gaspardetienne.com";
+          timeout = 30;
         };
+
+        # Security and privacy settings
         disable_startup_analytics = true;
+        disable_update_check = true;
         avatars = "initials";
+        log_level = "info";
+
+        # Required for Cloudflare Tunnel: trust proxy headers so Authentik
+        # knows the real external URL when constructing redirects
+        # This is also set via AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS in environmentFile
+        # (settings here may be overridden by env vars)
       };
     };
+
+    # Authentik runs on port 9000 (HTTP) and 9443 (HTTPS) by default via authentik-nix
+    # The embedded outpost handles forward auth at /outpost.goauthentik.io/auth/caddy
+
+    # Service integration documentation
+    environment.etc."authentik/integration-guide.md" = {
+      mode = "0644";
+      text = ''
+        # Authentik Service Integration Guide
+
+        This guide provides instructions for integrating services with Authentik SSO.
+
+        ## Getting Started
+
+        1. **Access Authentik Admin:**
+           - URL: `https://${config.modules.authentik.domain}/if/admin/`
+           - Use the admin credentials from your secrets file
+
+        2. **Create OAuth/OIDC Applications:**
+           - Go to Applications → Applications
+           - Create new application for each service
+           - Configure OAuth2/OIDC provider settings
+
+        ## Common Integration Patterns
+
+        ### OAuth2/OIDC Configuration
+        - **Authorization URL:** `https://${config.modules.authentik.domain}/application/o/authorize/`
+        - **Token URL:** `https://${config.modules.authentik.domain}/application/o/token/`
+        - **User Info URL:** `https://${config.modules.authentik.domain}/application/o/userinfo/`
+        - **JWKS URL:** `https://${config.modules.authentik.domain}/application/o/[app-slug]/jwks/`
+
+        ### User Management
+        - Create users in Directory → Users
+        - Assign users to appropriate groups
+        - Configure group-based access policies
+
+        ## Troubleshooting
+
+        ### Logs
+        - Authentik logs: `journalctl -u authentik -f`
+        - Worker logs: `journalctl -u authentik-worker -f`
+
+        ### Common Issues
+        - Verify redirect URIs match exactly
+        - Check SSL certificate configuration
+        - Ensure proper group assignments
+      '';
+    };
+
+    # Deploy blueprints into Authentik's custom blueprint directory.
+    # Authentik auto-discovers and applies any YAML files found here on startup.
+    # The Nix store paths are symlinked so blueprints update whenever the config rebuilds.
+    systemd.tmpfiles.rules = [
+      "d /var/lib/authentik/blueprints/custom 0750 authentik authentik -"
+      "L+ /var/lib/authentik/blueprints/custom/groups-apps.yaml - - - - ${pkgs.writeText "groups-apps.yaml" blueprints.groupsApps}"
+      "L+ /var/lib/authentik/blueprints/custom/oidc.yaml - - - - ${pkgs.writeText "oidc.yaml" blueprints.oidc}"
+    ];
+
+    # Authentik runs on 9000 (HTTP) and 9443 (HTTPS) - accessed only via Caddy proxy
+    # No direct firewall exposure needed
   };
 }
