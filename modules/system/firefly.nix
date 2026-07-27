@@ -16,7 +16,7 @@
 
     # Register in the homelab service registry
     homelab.services.firefly = {
-      displayName = "Firefly";
+      displayName = "Firefly III";
       subdomain = "finance";
       port = 8080;
       auth = "forward";
@@ -27,7 +27,7 @@
         description = "Personal finance management";
         widget = {
           type = "firefly";
-          url = "https://finance.gaspardetienne.com";
+          url = "http://localhost:8080";
           token = "{{HOMEPAGE_VAR_FIREFLY_TOKEN}}";
         };
       };
