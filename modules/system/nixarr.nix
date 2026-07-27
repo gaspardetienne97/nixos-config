@@ -190,16 +190,16 @@
         };
       };
 
-      torrents = lib.mkIf config.nixarr.transmission.enable {
-        displayName = "Torrents";
+      torrents = lib.mkIf config.nixarr.qbittorrent.enable {
+        displayName = "qBittorrent";
         subdomain = "torrents";
-        port = 9091;
+        port = config.nixarr.qbittorrent.webuiPort; # qui WebUI — single source, don't hardcode
         auth = "forward";
         groups = [ "homelab-admin" ];
-        icon = "transmission.png";
+        icon = "qbittorrent.png";
         homepage = {
           category = "Media Management";
-          description = "Torrent client";
+          description = "Torrent client (qui WebUI)";
         };
       };
     };
