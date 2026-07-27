@@ -95,6 +95,9 @@ let
       attrs:
         name: "${svc.displayName} Proxy"
         authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+        # Required by the provider serializer (required=True, allow_null=False in
+        # authentik/core/api/providers.py) — omitting it fails the whole blueprint.
+        invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
         mode: forward_domain
         external_host: "${url svc}"
         cookie_domain: "${domain}"
@@ -291,6 +294,9 @@ let
         attrs:
           name: "${lib.toSentenceCase name} OAuth2"
           authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          # Required by the provider serializer; inert for existing providers
+          # (state: created skips them) but needed to rebuild from scratch.
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
           sub_mode: hashed_user_id
           include_claims_in_id_token: true
           property_mappings:
