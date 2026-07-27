@@ -20,6 +20,29 @@
 let
   # Blueprint YAML generated from the homelab.services registry.
   blueprints = import ./authentik-blueprints.nix { inherit lib config; };
+
+  # authentik-nix sets settings.blueprints_dir (mkDefault) to the STORE PATH
+  # "${staticWorkdirDeps}/blueprints", and Authentik scans ONLY that directory.
+  # Symlinking files into /var/lib/authentik/blueprints/ via tmpfiles was never
+  # scanned and never worked. Instead we override blueprints_dir with a merged
+  # tree containing the bundled defaults PLUS our generated files under
+  # custom/. Blueprint instances are keyed by path relative to blueprints_dir,
+  # so "custom/groups-apps.yaml" / "custom/oidc.yaml" stay stable across
+  # rebuilds even though the store path changes.
+  customBlueprints = pkgs.runCommand "authentik-custom-blueprints" { } ''
+    mkdir -p $out/custom
+    cp ${pkgs.writeText "groups-apps.yaml" blueprints.groupsApps} $out/custom/groups-apps.yaml
+    cp ${pkgs.writeText "oidc.yaml" blueprints.oidc} $out/custom/oidc.yaml
+  '';
+  mergedBlueprints = pkgs.symlinkJoin {
+    name = "authentik-blueprints-merged";
+    paths = [
+      # symlinkJoin merges top-level entries: bundled default/, system/, ...
+      # plus our custom/ (no name clash with the bundled tree).
+      "${config.services.authentik.authentikComponents.staticWorkdirDeps}/blueprints"
+      customBlueprints
+    ];
+  };
 in
 
 {
@@ -54,6 +77,10 @@ in
       environmentFile = config.sops.secrets.authentik_env.path;
 
       settings = {
+        # Merged bundled + custom blueprints (see mergedBlueprints above).
+        # Plain assignment overrides the module's mkDefault store path.
+        blueprints_dir = "${mergedBlueprints}";
+
         # Email configuration
         email = {
           host = "localhost";
@@ -125,15 +152,6 @@ in
         - Ensure proper group assignments
       '';
     };
-
-    # Deploy blueprints into Authentik's custom blueprint directory.
-    # Authentik auto-discovers and applies any YAML files found here on startup.
-    # The Nix store paths are symlinked so blueprints update whenever the config rebuilds.
-    systemd.tmpfiles.rules = [
-      "d /var/lib/authentik/blueprints/custom 0750 authentik authentik -"
-      "L+ /var/lib/authentik/blueprints/custom/groups-apps.yaml - - - - ${pkgs.writeText "groups-apps.yaml" blueprints.groupsApps}"
-      "L+ /var/lib/authentik/blueprints/custom/oidc.yaml - - - - ${pkgs.writeText "oidc.yaml" blueprints.oidc}"
-    ];
 
     # Authentik runs on 9000 (HTTP) and 9443 (HTTPS) - accessed only via Caddy proxy
     # No direct firewall exposure needed
