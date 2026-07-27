@@ -23,7 +23,7 @@
             description = "Human-readable name (Authentik app tile, homepage).";
           };
           subdomain = lib.mkOption {
-            type = lib.types.str;
+            type = lib.types.strMatching "[a-z0-9-]+";
             description = "Subdomain under homelab.domain.";
           };
           port = lib.mkOption {

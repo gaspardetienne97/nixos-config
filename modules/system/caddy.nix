@@ -25,6 +25,23 @@
   };
 
   config = lib.mkIf config.modules.caddy.enable {
+    assertions =
+      let
+        reserved = [ "root" "auth" "sso" ];
+        clashing = lib.intersectLists reserved (lib.attrNames config.homelab.services);
+        subdomains = lib.mapAttrsToList (_: svc: svc.subdomain) config.homelab.services;
+      in
+      [
+        {
+          assertion = clashing == [ ];
+          message = "homelab.services must not use the reserved names ${lib.concatStringsSep ", " reserved} (used by hand-written Caddy matchers); offending: ${lib.concatStringsSep ", " clashing}";
+        }
+        {
+          assertion = lib.allUnique subdomains;
+          message = "homelab.services subdomains must be unique; got: ${lib.concatStringsSep ", " subdomains}";
+        }
+      ];
+
     environment.systemPackages = [ pkgs.caddy ];
 
     # Let NixOS handle caddy user creation automatically via services.caddy
@@ -52,20 +69,7 @@
             handle @${name} {
               ${lib.optionalString (svc.auth == "forward") "import auth_authentik"}
               reverse_proxy localhost:${toString svc.port} {
-                ${
-                  if svc.preserveHost then
-                    # Pass the original Host header upstream so the service
-                    # constructs correct public redirect URIs
-                    ''
-                      header_up Host {http.request.host}
-                      header_up X-Real-IP {remote_host}
-                      header_up X-Forwarded-For {remote_host}
-                      header_up X-Forwarded-Proto https
-                      header_up X-Forwarded-Host {http.request.host}
-                    ''
-                  else
-                    "import proxy_headers"
-                }
+                import ${if svc.preserveHost then "preserve_host" else "proxy_headers"}
                 ${lib.optionalString svc.websockets ''
                   header_up Upgrade {>Upgrade}
                   header_up Connection {>Connection}
@@ -98,11 +102,7 @@
             # Do NOT use import proxy_headers here - that overrides Host with localhost:9000
             # which causes Authentik to tell the browser to call localhost:9000 directly
             reverse_proxy localhost:9000 {
-              header_up Host {http.request.host}
-              header_up X-Real-IP {remote_host}
-              header_up X-Forwarded-For {remote_host}
-              header_up X-Forwarded-Proto https
-              header_up X-Forwarded-Host {http.request.host}
+              import preserve_host
             }
           }
 
@@ -165,6 +165,16 @@
           header_up X-Forwarded-For {remote_host}
           header_up X-Forwarded-Proto {scheme}
           header_up X-Forwarded-Host {host}
+        }
+
+        # Preserve the original Host header upstream so the service builds correct
+        # public redirect URIs; TLS terminates at Cloudflare, so proto is always https
+        (preserve_host) {
+          header_up Host {http.request.host}
+          header_up X-Real-IP {remote_host}
+          header_up X-Forwarded-For {remote_host}
+          header_up X-Forwarded-Proto https
+          header_up X-Forwarded-Host {http.request.host}
         }
       '';
 
