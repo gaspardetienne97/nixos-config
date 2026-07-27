@@ -59,7 +59,7 @@ in {
         description = "Monitoring dashboard";
         widget = {
           type = "grafana";
-          url = "http://localhost:3001";
+          url = "http://localhost:${toString grafanaPort}";
           username = "{{HOMEPAGE_VAR_GRAFANA_USERNAME}}";
           password = "{{HOMEPAGE_VAR_GRAFANA_PASSWORD}}";
         };

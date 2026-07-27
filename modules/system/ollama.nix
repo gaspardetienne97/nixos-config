@@ -11,6 +11,9 @@
   ...
 }:
 
+let
+  ollamaPort = 11434; # ollama's default listen port
+in
 {
   options.modules.ollama = {
     enable = lib.mkEnableOption "Ollama support";
@@ -21,7 +24,7 @@
     homelab.services.ollama = {
       displayName = "Ollama";
       subdomain = "ai";
-      port = 11434;
+      port = ollamaPort;
       auth = "forward";
       groups = [ "homelab-admin" ];
       icon = "ollama.png";
@@ -30,7 +33,7 @@
         description = "Local AI/LLM server";
         widget = {
           type = "ollama";
-          url = "http://localhost:11434";
+          url = "http://localhost:${toString ollamaPort}";
         };
       };
     };

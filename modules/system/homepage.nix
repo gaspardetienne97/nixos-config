@@ -122,6 +122,7 @@
       # Service tiles generated from the homelab.services registry.
       # Non-registry tiles (Personal Website) are folded into the generated
       # categories so no category section appears twice.
+      # Category display order is attrset-alphabetical (no sort knob).
       services =
         let
           domain = config.homelab.domain;

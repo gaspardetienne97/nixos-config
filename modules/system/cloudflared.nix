@@ -36,27 +36,20 @@
           ingress =
             let
               domain = config.homelab.domain;
+              # Port 8090 must match the tunnel vhost Caddy listens on (caddy.nix).
+              viaCaddy = {
+                service = "http://localhost:8090";
+              };
             in
             {
-              "${domain}" = {
-                service = "http://localhost:8090";
-              };
-              "www.${domain}" = {
-                service = "http://localhost:8090";
-              };
-              "sso.${domain}" = {
-                service = "http://localhost:8090";
-              };
+              "${domain}" = viaCaddy;
+              "www.${domain}" = viaCaddy;
+              "sso.${domain}" = viaCaddy;
               # Authelia (dormant) - removed in a later cleanup task
-              "auth.${domain}" = {
-                service = "http://localhost:8090";
-              };
+              "auth.${domain}" = viaCaddy;
             }
             // lib.mapAttrs' (
-              _: svc:
-              lib.nameValuePair "${svc.subdomain}.${domain}" {
-                service = "http://localhost:8090";
-              }
+              _: svc: lib.nameValuePair "${svc.subdomain}.${domain}" viaCaddy
             ) config.homelab.services;
           default = "http_status:404";
         };

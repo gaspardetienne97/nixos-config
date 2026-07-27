@@ -66,7 +66,12 @@
             type = lib.types.nullOr (lib.types.submodule {
               options = {
                 category = lib.mkOption {
-                  type = lib.types.str;
+                  type = lib.types.enum [
+                    "Media & Entertainment"
+                    "Cloud & Productivity"
+                    "Media Management"
+                    "System & Monitoring"
+                  ];
                   description = "Homepage category the tile is grouped under.";
                 };
                 description = lib.mkOption {
