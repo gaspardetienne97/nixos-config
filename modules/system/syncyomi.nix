@@ -40,9 +40,9 @@ in
       port = cfg.port;
       auth = "forward";
       groups = [ "homelab-admin" "family" ];
-      icon = "syncyomi.png";
+      icon = "mihon.png";
       homepage = {
-        category = "Cloud & Productivity";
+        category = "System & Monitoring";
         description = "Manga sync server";
       };
     };

@@ -55,8 +55,14 @@ in {
       websockets = true;
       icon = "grafana.png";
       homepage = {
-        category = "Infrastructure";
-        description = "Grafana dashboards";
+        category = "System & Monitoring";
+        description = "Monitoring dashboard";
+        widget = {
+          type = "grafana";
+          url = "http://localhost:3001";
+          username = "{{HOMEPAGE_VAR_GRAFANA_USERNAME}}";
+          password = "{{HOMEPAGE_VAR_GRAFANA_PASSWORD}}";
+        };
       };
     };
 

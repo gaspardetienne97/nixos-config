@@ -26,8 +26,12 @@
       groups = [ "homelab-admin" ];
       icon = "ollama.png";
       homepage = {
-        category = "Infrastructure";
-        description = "Local LLM API";
+        category = "System & Monitoring";
+        description = "Local AI/LLM server";
+        widget = {
+          type = "ollama";
+          url = "http://localhost:11434";
+        };
       };
     };
 
