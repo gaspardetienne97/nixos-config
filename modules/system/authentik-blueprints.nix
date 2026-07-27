@@ -21,11 +21,31 @@ let
   forwardKeys = lib.attrNames forwardServices; # attrNames is sorted → deterministic output
   oidcKeys = lib.attrNames oidcServices;
 
-  # OAuth2 providers/apps are hand-maintained in the oidc document below
-  # because their client secrets must never rotate (state: created). A service
-  # registering auth = "oidc" without a matching provider/app here would get
-  # policy bindings pointing at nothing — fail loudly at eval instead.
-  knownOidcKeys = [ "grafana" "immich" "jellyfin" ];
+  # OAuth2 providers/apps are hand-maintained in this table because their
+  # client secrets must never rotate (state: created). One entry per
+  # native-OIDC integration; the attr name must match the homelab.services
+  # registry key. Adding/removing an OIDC integration is a single edit here.
+  oidcProviders = {
+    grafana = {
+      appName = "Grafana";
+      redirectUris = [ "${url services.grafana}/login/generic_oauth" ];
+    };
+    immich = {
+      appName = "Immich OIDC";
+      redirectUris = [
+        "${url services.immich}/auth/login"
+        "app.immich:/"
+      ];
+    };
+    jellyfin = {
+      appName = "Jellyfin";
+      redirectUris = [ "${url services.jellyfin}/sso/OID/redirect/Authentik" ];
+    };
+  };
+  knownOidcKeys = lib.attrNames oidcProviders;
+
+  # A service registering auth = "oidc" without a matching provider/app above
+  # would get policy bindings pointing at nothing — fail loudly at eval instead.
   checkedOidcKeys = map (
     key:
     if lib.elem key knownOidcKeys then
@@ -53,21 +73,25 @@ let
   mkGroup = idPrefix: name: ''
     - model: authentik_core.group
       state: present
-      id: ${idPrefix}${name}
+      id: "${idPrefix}${name}"
       identifiers:
-        name: ${name}
+        name: "${name}"
       attrs:
-        name: ${name}
+        name: "${name}"
   '';
 
+  # HAZARD: provider identity is the display name ("<displayName> Proxy") —
+  # renaming a service's displayName creates a new provider and orphans the old
+  # one; add a state: absent entry for the old "<oldName> Proxy" to
+  # legacyAbsentEntries (see Torrents → qBittorrent).
   mkProxyProvider = key: svc: ''
     - model: authentik_providers_proxy.proxyprovider
       state: present
-      id: provider-${key}
+      id: "provider-${key}"
       identifiers:
-        name: ${svc.displayName} Proxy
+        name: "${svc.displayName} Proxy"
       attrs:
-        name: ${svc.displayName} Proxy
+        name: "${svc.displayName} Proxy"
         authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
         mode: forward_domain
         external_host: "${url svc}"
@@ -79,15 +103,15 @@ let
   mkApp = key: svc: ''
     - model: authentik_core.application
       state: present
-      id: app-${key}
+      id: "app-${key}"
       identifiers:
-        slug: ${key}
+        slug: "${key}"
       attrs:
-        name: ${svc.displayName}
-        slug: ${key}
+        name: "${svc.displayName}"
+        slug: "${key}"
         meta_launch_url: "${url svc}"
         open_in_new_tab: true
-        provider: !KeyOf provider-${key}
+        provider: !KeyOf "provider-${key}"
   '';
 
   # One binding per group; list order in the registry entry = binding order.
@@ -101,8 +125,8 @@ let
       - model: authentik_policies.policybinding
         state: present
         identifiers:
-          target: !KeyOf ${targetId}
-          group: !KeyOf ${groupIdPrefix}${group}
+          target: !KeyOf "${targetId}"
+          group: !KeyOf "${groupIdPrefix}${group}"
         attrs:
           order: ${toString order}
           enabled: true
@@ -123,7 +147,7 @@ let
         attrs:
           providers:
     ''
-    + lib.concatMapStrings (key: "      - !KeyOf provider-${key}\n") forwardKeys;
+    + lib.concatMapStrings (key: "      - !KeyOf \"provider-${key}\"\n") forwardKeys;
 
   # Proxy-era objects superseded by the OIDC split or by disabled modules.
   # state: absent deletes the object if it exists and is a no-op otherwise.
@@ -254,52 +278,48 @@ let
           return {"groups": [g.name for g in request.user.ak_groups.all()]}
   '';
 
-  mkOauth2Provider = name: redirectUris: ''
-    - model: authentik_providers_oauth2.oauth2provider
-      state: created
-      id: provider-${name}-oidc
-      identifiers:
-        name: ${lib.toSentenceCase name} OAuth2
-      attrs:
-        name: ${lib.toSentenceCase name} OAuth2
-        authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-        redirect_uris:
-    ${lib.concatMapStrings (u: "      - matching_mode: strict\n        url: \"${u}\"\n") redirectUris}    sub_mode: hashed_user_id
-        include_claims_in_id_token: true
-        property_mappings:
-          - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-email"]]
-          - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-openid"]]
-          - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-profile"]]
-          - !KeyOf scope-groups
-  '';
+  mkOauth2Provider =
+    name: redirectUris:
+    ''
+      - model: authentik_providers_oauth2.oauth2provider
+        state: created
+        id: provider-${name}-oidc
+        identifiers:
+          name: "${lib.toSentenceCase name} OAuth2"
+        attrs:
+          name: "${lib.toSentenceCase name} OAuth2"
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          sub_mode: hashed_user_id
+          include_claims_in_id_token: true
+          property_mappings:
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-email"]]
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-openid"]]
+            - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-profile"]]
+            - !KeyOf scope-groups
+          # redirect_uris is deliberately the last attr: its list items are
+          # appended below this template, so nothing may follow the splice.
+          redirect_uris:
+    ''
+    + lib.concatMapStrings (u: "      - matching_mode: strict\n        url: \"${u}\"\n") redirectUris;
 
   mkOidcApp = key: appName: ''
     - model: authentik_core.application
       state: present
-      id: app-${key}-oidc
+      id: "app-${key}-oidc"
       identifiers:
-        slug: ${key}-oidc
+        slug: "${key}-oidc"
       attrs:
-        name: ${appName}
-        slug: ${key}-oidc
+        name: "${appName}"
+        slug: "${key}-oidc"
         meta_launch_url: "${url services.${key}}"
         open_in_new_tab: true
-        provider: !KeyOf provider-${key}-oidc
+        provider: !KeyOf "provider-${key}-oidc"
   '';
 
   oidcEntries =
-    [
-      scopeMappingEntry
-      (mkOauth2Provider "grafana" [ "${url services.grafana}/login/generic_oauth" ])
-      (mkOauth2Provider "immich" [
-        "${url services.immich}/auth/login"
-        "app.immich:/"
-      ])
-      (mkOauth2Provider "jellyfin" [ "${url services.jellyfin}/sso/OID/redirect/Authentik" ])
-      (mkOidcApp "grafana" "Grafana")
-      (mkOidcApp "immich" "Immich OIDC")
-      (mkOidcApp "jellyfin" "Jellyfin")
-    ]
+    [ scopeMappingEntry ]
+    ++ lib.mapAttrsToList (key: p: mkOauth2Provider key p.redirectUris) oidcProviders
+    ++ lib.mapAttrsToList (key: p: mkOidcApp key p.appName) oidcProviders
     ++ map (mkGroup "oidc-group-") oidcGroups
     ++ lib.concatMap (
       key:
