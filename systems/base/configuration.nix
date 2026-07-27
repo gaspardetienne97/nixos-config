@@ -11,9 +11,10 @@
 {
   imports =
     [
-      ../../modules/system/tailscale.nix
       ../../modules/shared/secrets.nix
+      ../../modules/system/tailscale.nix
       ../../modules/shared/config.nix
+      ../../modules/shared/homelab-services.nix
     ];
 
 
