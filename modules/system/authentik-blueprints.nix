@@ -31,7 +31,9 @@ let
       redirectUris = [ "${url services.grafana}/login/generic_oauth" ];
     };
     immich = {
-      appName = "Immich OIDC";
+      # Display name only ("OIDC" suffix dropped per user decision);
+      # the app slug stays immich-oidc — blueprint apply renames in place.
+      appName = "Immich";
       redirectUris = [
         "${url services.immich}/auth/login"
         "app.immich:/"
