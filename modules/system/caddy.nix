@@ -90,20 +90,20 @@
 
           @auth host auth.${domain}
           handle @auth {
-            # Authelia (dormant) - removed in a later cleanup task
-            reverse_proxy localhost:9092 {
-              import proxy_headers
-            }
-          }
-
-          @sso host sso.${domain}
-          handle @sso {
             # Authentik - pass original Host header so Authentik knows its domain_url
             # Do NOT use import proxy_headers here - that overrides Host with localhost:9000
             # which causes Authentik to tell the browser to call localhost:9000 directly
             reverse_proxy localhost:9000 {
               import preserve_host
             }
+          }
+
+          # Transition alias: Authentik moved auth. <- sso. Keep until stale
+          # bookmarks and mobile app configs (Immich, Jellyfin) are updated,
+          # then drop this block and the sso. tunnel ingress + DNS record.
+          @sso host sso.${domain}
+          handle @sso {
+            redir https://auth.${domain}{uri} permanent
           }
 
           # --- generated from homelab.services ---
@@ -136,17 +136,7 @@
           }
         }
 
-        # Forward auth with Authelia for protected services (current default)
-        (auth) {
-          forward_auth localhost:9092 {
-            uri /api/authz/forward-auth
-            copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
-            header_up X-Forwarded-Proto https
-            header_up X-Forwarded-Host {host}
-          }
-        }
-
-        # Forward auth with Authentik (swap import auth → import auth_authentik to switch)
+        # Forward auth with Authentik, imported by every auth = "forward" service.
         # Requires Authentik running on port 9000 with AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS set
         (auth_authentik) {
           forward_auth localhost:9000 {

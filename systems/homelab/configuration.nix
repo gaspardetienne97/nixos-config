@@ -2,13 +2,25 @@
 # your system.  Help is available in the configuration.nix(5) man page
 # and in the NixOS manual (accessible by running ‘nixos-help’).
 
-{ pkgs, config, ... }:
+{
+  pkgs,
+  config,
+  emdash,
+  codex-nixos,
+  codex-nixos-src,
+  ...
+}:
 
 {
   imports = [
+    ../base/configuration.nix
     ../../modules/system/caddy.nix
     ../../modules/system/cloudflared.nix
     ../../modules/system/fail2ban.nix
+    ../../modules/system/security.nix
+    ../../modules/system/monitoring.nix
+    ../../modules/system/monitoring-dashboards.nix
+    ../../modules/system/backup.nix
     ../../modules/system/firefly.nix
     ../../modules/system/ollama.nix
     ../../modules/system/authentik.nix
@@ -16,24 +28,38 @@
     ../../modules/system/nixarr.nix
     ../../modules/system/immich.nix
     ../../modules/system/personal-website.nix
-    ../base/configuration.nix
     ../../modules/system/homepage.nix
+    ../../modules/system/syncyomi.nix
+    ../../modules/system/rustdesk.nix
+    ../../modules/system/tailscale.nix
     ./hardware-configuration.nix
   ];
 
-  modules = /* baseModules // */
+  modules = # baseModules //
     {
       caddy.enable = true;
       cloudflared.enable = true;
       fail2ban.enable = true;
-      firefly.enable = true;
+      security.enable = true;
+      monitoring.enable = true;
+      backup.enable = true;
+      #firefly.enable = true;
       ollama.enable = true;
       authentik.enable = true;
-      nextcloud.enable = true;
+      syncyomi.enable = true;
+      rustdesk = {
+        enable = true;
+        server = {
+          enable = true;
+          domain = "gaspardetienne.com";
+        };
+      };
+      tailscale.enable = true;
+      #nextcloud.enable = true;
       homepage.enable = true;
       nixarr.enable = true;
       immich.enable = true;
-      personal-website.enable = true;
+      website.enable = true;
       # qbittorrent.enable = true;
     };
 
@@ -41,7 +67,8 @@
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = true;
 
-  boot.initrd.luks.devices."luks-b891f6e5-40bc-4d23-9c91-ea2c5ff10db7".device = "/dev/disk/by-uuid/b891f6e5-40bc-4d23-9c91-ea2c5ff10db7";
+  boot.initrd.luks.devices."luks-b891f6e5-40bc-4d23-9c91-ea2c5ff10db7".device =
+    "/dev/disk/by-uuid/b891f6e5-40bc-4d23-9c91-ea2c5ff10db7";
   networking.hostName = config.defaultConfigurationOptions.hostName; # Define your hostname.
   # networking.wireless.enable = true;  # Enables wireless support via wpa_supplicant.
 
@@ -74,22 +101,24 @@
   services.xserver = {
     # Required for DE to launch.
     enable = true;
-    displayManager = {
-      # Enable the GNOME Desktop Environment.
-      gdm = {
-        enable = true;
-        # Enable wayland
-        wayland = true;
-      };
-    };
-    # Enable Desktop Environment.
-    desktopManager.gnome.enable = true;
     # Configure keymap in X11.
     xkb.layout = "us";
     xkb.variant = "";
     # Exclude default X11 packages I don't want.
     excludePackages = with pkgs; [ xterm ];
   };
+
+  # Enable Display Manager
+  services.displayManager.gdm = {
+    enable = true;
+    # wayland = true; removed — no longer supported in GNOME 50 (always on)
+  };
+
+  # Enable Desktop Environment
+  services.desktopManager.gnome.enable = true;
+
+  # Clipboard manager with GNOME Shell integration
+  programs.gpaste.enable = true;
 
   # Enable CUPS to print documents.
   services.printing.enable = true;
@@ -125,9 +154,9 @@
     extraGroups = [
       "networkmanager"
       "wheel"
+      "docker"
     ];
   };
-
 
   # nix helper
   programs.nh = {
@@ -138,18 +167,77 @@
     flake = "/home/gaspard/nixos-config";
   };
 
+  # nix-agent MCP server: installs the `nix-agent` binary system-wide.
+  # Source audited 2026-07-26 (see flake input comment). Registered as an MCP
+  # server declaratively in modules/home/mcp.nix.
+  programs.nix-agent.enable = true;
+
+  # Passwordless sudo for exactly the three nixos-rebuild forms nix-agent
+  # shells out to, scoped to gaspard. Lets its switch/dry-activate/rollback
+  # tools run non-interactively (the MCP server can't answer a password
+  # prompt). NOPASSWD is deliberately narrow: only these command forms.
+  # nix-agent invokes sudo with the RESOLVED store path of nixos-rebuild, so
+  # the rule matches that path form. If a switch ever hangs on a password,
+  # verify pkgs.nixos-rebuild == realpath(command -v nixos-rebuild).
+  security.sudo.extraRules = [
+    {
+      users = [ "gaspard" ];
+      commands = [
+        {
+          command = "${pkgs.nixos-rebuild}/bin/nixos-rebuild dry-activate --flake *";
+          options = [ "NOPASSWD" ];
+        }
+        {
+          command = "${pkgs.nixos-rebuild}/bin/nixos-rebuild switch --flake *";
+          options = [ "NOPASSWD" ];
+        }
+        {
+          command = "${pkgs.nixos-rebuild}/bin/nixos-rebuild switch --rollback";
+          options = [ "NOPASSWD" ];
+        }
+      ];
+    }
+  ];
+
+  # Ensure GNOME picks up .desktop files from home-manager packages
+  environment.sessionVariables.XDG_DATA_DIRS = [
+    "/etc/profiles/per-user/gaspard/share"
+  ];
+
   # Allow unfree packages
   nixpkgs.config.allowUnfree = true;
   nixpkgs.overlays = [
-    # Immich-go
     (import ../../overlays/immich-go.nix)
+    (import ../../overlays/sudo-mcp.nix)
+    ((import ../../overlays/emdash.nix) emdash)
+    ((import ../../overlays/codex.nix) codex-nixos codex-nixos-src)
   ];
-
 
   # List packages installed in system profile. To search, run:
   # $ nix search wget
   environment.systemPackages = with pkgs; [
     #  vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
+    uv
+    nodejs
+    deno
+    pnpm
+  ];
+
+  virtualisation.docker = {
+    enable = true;
+    autoPrune.enable = true;
+  };
+
+  programs.nix-ld.enable = true;
+
+  programs.nix-ld.libraries = with pkgs; [
+
+    # Add any missing dynamic libraries for unpackaged programs
+
+    # here, NOT in environment.systemPackages
+
+    uv
+
   ];
 
   # Some programs need SUID wrappers, can be configured further or are

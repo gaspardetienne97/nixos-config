@@ -9,6 +9,8 @@ let
   
   # Configuration constants
   monitoringDomain = "monitoring.gaspardetienne.com";
+  # Authentik's public domain, so the OIDC endpoints below follow it if it moves
+  authentikDomain = config.modules.authentik.domain;
   prometheusPort = 9090;
   grafanaPort = 3001;
   lokiPort = 3100;
@@ -299,15 +301,15 @@ in {
           client_id = "$__file{${config.sops.secrets."grafana/oauth_client_id".path}}";
           client_secret = "$__file{${config.sops.secrets."grafana/oauth_client_secret".path}}";
           scopes = "openid profile email groups";
-          auth_url = "https://sso.gaspardetienne.com/application/o/authorize/";
-          token_url = "https://sso.gaspardetienne.com/application/o/token/";
-          api_url = "https://sso.gaspardetienne.com/application/o/userinfo/";
+          auth_url = "https://${authentikDomain}/application/o/authorize/";
+          token_url = "https://${authentikDomain}/application/o/token/";
+          api_url = "https://${authentikDomain}/application/o/userinfo/";
           allow_sign_up = true;
           # Map Authentik groups to Grafana roles
           role_attribute_path = "contains(groups[*], 'homelab-admin') && 'Admin' || 'Viewer'";
           allow_assign_grafana_admin = true;
           # Redirect to Authentik on logout
-          signout_redirect_url = "https://sso.gaspardetienne.com/application/o/grafana-oidc/end-session/";
+          signout_redirect_url = "https://${authentikDomain}/application/o/grafana-oidc/end-session/";
         };
 
         analytics = {

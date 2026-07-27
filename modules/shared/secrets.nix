@@ -1,10 +1,17 @@
-{ config
-, pkgs
-, ...
+{
+  config,
+  lib,
+  pkgs,
+  ...
 }:
 
 {
   config = {
+
+    # Add ssh-to-age for SOPS key conversion
+    environment.systemPackages = with pkgs; [
+      ssh-to-age
+    ];
 
     # Secrets management with sops-nix
     # This will add secrets.yml to the nix store
@@ -20,28 +27,58 @@
     sops.age.generateKey = true;
 
     sops.secrets = {
-      "nextcloud/admin_pass" = {
+      "nextcloud/admin_pass" = lib.mkIf config.modules.nextcloud.enable {
         owner = "nextcloud";
         group = "nextcloud";
       };
-      "cloudflare/api_token" = {
+      "cloudflare/api_token" = lib.mkIf config.modules.caddy.enable {
         owner = "caddy";
         group = "caddy";
       };
-      "cloudflare/creds.json" = {
+      "cloudflare/creds.json" = lib.mkIf config.modules.cloudflared.enable {
         owner = "cloudflared";
         group = "cloudflared";
       };
-      authentik_env = {
-        owner = "authentik";
-        group = "authentik";
-      };
-      firefly_key_file = {
+
+      firefly_key_file = lib.mkIf config.modules.firefly.enable {
         owner = "firefly-iii";
       };
-      "nixarr/wg_conf" = {
-        owner = "nixarr";
-        group = "nixarr";
+      "nixarr_wg_conf" = lib.mkIf config.modules.nixarr.enable {
+        owner = "root";
+        group = "root";
+      };
+      # "digitalcore_api_key" — uncomment after adding the key to secrets.yaml
+      # "digitalcore_api_key" = lib.mkIf config.modules.nixarr.enable {
+      #   owner = "prowlarr";
+      #   group = "prowlarr";
+      # };
+
+      # Monitoring secrets
+      "grafana/admin_password" = lib.mkIf config.modules.monitoring.enable {
+        owner = "grafana";
+        group = "grafana";
+      };
+      "grafana/secret_key" = lib.mkIf config.modules.monitoring.enable {
+        owner = "grafana";
+        group = "grafana";
+      };
+      "grafana/oauth_client_id" = lib.mkIf config.modules.monitoring.enable {
+        owner = "grafana";
+        group = "grafana";
+      };
+      "grafana/oauth_client_secret" = lib.mkIf config.modules.monitoring.enable {
+        owner = "grafana";
+        group = "grafana";
+      };
+
+      # Authentik secrets (environment file with SECRET_KEY and trusted proxy config)
+      "authentik_env" = lib.mkIf config.modules.authentik.enable { };
+
+      # Backup secrets
+      "backup/restic_password" = lib.mkIf config.modules.backup.enable {
+        owner = "backup-verify";
+        group = "backup-verify";
+        mode = "0400";
       };
 
     };
