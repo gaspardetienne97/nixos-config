@@ -14,6 +14,24 @@
 
   config = lib.mkIf config.modules.firefly.enable {
 
+    # Register in the homelab service registry
+    homelab.services.firefly = {
+      displayName = "Firefly";
+      subdomain = "finance";
+      port = 8080;
+      auth = "forward";
+      groups = [ "homelab-admin" "family" ];
+      icon = "firefly.png";
+      homepage = {
+        category = "Cloud & Productivity";
+        description = "Personal finance management";
+        widget = {
+          type = "firefly";
+          url = "https://finance.gaspardetienne.com";
+          token = "{{HOMEPAGE_VAR_FIREFLY_TOKEN}}";
+        };
+      };
+    };
 
     services.firefly-iii = {
       enable = true;

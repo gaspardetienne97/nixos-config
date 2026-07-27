@@ -6,6 +6,25 @@
 
   config = lib.mkIf config.modules.immich.enable {
 
+    # Register in the homelab service registry
+    homelab.services.immich = {
+      displayName = "Immich";
+      subdomain = "photos";
+      port = 2283;
+      auth = "oidc";
+      groups = [ "homelab-admin" "family" ];
+      icon = "immich.png";
+      homepage = {
+        category = "Media & Entertainment";
+        description = "Photo management & backup";
+        widget = {
+          type = "immich";
+          url = "http://localhost:2283";
+          key = "{{HOMEPAGE_VAR_IMMICH_API_KEY}}";
+        };
+      };
+    };
+
     users.users.immich.extraGroups = [ "video" "render" ];
 
     services.immich = {

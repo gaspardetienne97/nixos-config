@@ -4,7 +4,12 @@
 # - CPU/GPU acceleration support
 # - Local model management
 # - API endpoint for model interaction
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
   options.modules.ollama = {
@@ -12,13 +17,25 @@
   };
 
   config = lib.mkIf config.modules.ollama.enable {
+    # Register in the homelab service registry
+    homelab.services.ollama = {
+      displayName = "Ollama";
+      subdomain = "ai";
+      port = 11434;
+      auth = "forward";
+      groups = [ "homelab-admin" ];
+      icon = "ollama.png";
+      homepage = {
+        category = "Infrastructure";
+        description = "Local LLM API";
+      };
+    };
+
     environment.systemPackages = [ pkgs.ollama ];
     # Enable Ollama support
     services.ollama = {
       enable = true;
-      acceleration = "cuda";
+      #acceleration = "cuda";
     };
   };
 }
-
-

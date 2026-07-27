@@ -1,0 +1,528 @@
+# Monitoring Stack Configuration
+# Based on best practices from Xe's NixOS monitoring setup
+# Provides Prometheus, Grafana, Loki, and Promtail for complete observability
+
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.modules.monitoring;
+  
+  # Configuration constants
+  monitoringDomain = "monitoring.gaspardetienne.com";
+  prometheusPort = 9090;
+  grafanaPort = 3001;
+  lokiPort = 3100;
+  alertmanagerPort = 9093;
+
+in {
+  options.modules.monitoring = {
+    enable = lib.mkEnableOption "monitoring stack with Prometheus, Grafana, and Loki";
+    
+    retentionDays = lib.mkOption {
+      type = lib.types.int;
+      default = 30;
+      description = "Data retention period in days";
+    };
+
+    enableGrafana = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable Grafana dashboard service";
+    };
+
+    enableLoki = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable Loki log aggregation";
+    };
+
+    enableAlerting = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable Alertmanager for notifications";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+
+    # Register Grafana in the homelab service registry
+    homelab.services.grafana = lib.mkIf cfg.enableGrafana {
+      displayName = "Monitoring";
+      subdomain = "monitoring";
+      port = grafanaPort;
+      auth = "oidc";
+      groups = [ "homelab-admin" ];
+      websockets = true;
+      icon = "grafana.png";
+      homepage = {
+        category = "Infrastructure";
+        description = "Grafana dashboards";
+      };
+    };
+
+    # Prometheus metrics collection
+    services.prometheus = {
+      enable = true;
+      port = prometheusPort;
+      listenAddress = "127.0.0.1";
+      
+      retentionTime = "${toString cfg.retentionDays}d";
+      
+      extraFlags = [
+        "--storage.tsdb.retention.size=10GB"
+        "--web.enable-lifecycle"
+        "--web.enable-admin-api"
+      ];
+
+      globalConfig = {
+        scrape_interval = "15s";
+        evaluation_interval = "15s";
+        external_labels = {
+          monitor = "homelab";
+          environment = "production";
+        };
+      };
+
+      exporters = {
+        node = {
+          enable = true;
+          enabledCollectors = [ 
+            "systemd" 
+            "processes" 
+            "interrupts" 
+            "tcpstat" 
+            "netstat"
+            "mountstats"
+          ];
+          port = 9100;
+          listenAddress = "127.0.0.1";
+        };
+
+        postgres = {
+          enable = true;
+          port = 9187;
+          listenAddress = "127.0.0.1";
+          dataSourceName = "postgresql:///nextcloud?host=/run/postgresql&user=postgres";
+        };
+
+        redis = {
+          enable = true;
+          port = 9121;
+          listenAddress = "127.0.0.1";
+          extraFlags = [ "--redis.addr=redis://localhost:6379" ];
+        };
+      };
+
+      scrapeConfigs = [
+        {
+          job_name = "prometheus";
+          static_configs = [{
+            targets = [ "127.0.0.1:${toString prometheusPort}" ];
+            labels = {
+              service = "prometheus";
+              environment = "production";
+            };
+          }];
+        }
+        {
+          job_name = "node";
+          static_configs = [{
+            targets = [ "127.0.0.1:${toString config.services.prometheus.exporters.node.port}" ];
+            labels = {
+              service = "node-exporter";
+              instance = "homelab";
+            };
+          }];
+        }
+        {
+          job_name = "caddy";
+          static_configs = [{
+            targets = [ "127.0.0.1:2019" ];
+            labels = {
+              service = "caddy";
+              environment = "production";
+            };
+          }];
+          metrics_path = "/metrics";
+        }
+        {
+          job_name = "postgres";
+          static_configs = [{
+            targets = [ "127.0.0.1:${toString config.services.prometheus.exporters.postgres.port}" ];
+            labels = {
+              service = "postgresql";
+              database = "homelab";
+            };
+          }];
+        }
+        {
+          job_name = "redis";
+          static_configs = [{
+            targets = [ "127.0.0.1:${toString config.services.prometheus.exporters.redis.port}" ];
+            labels = {
+              service = "redis";
+              environment = "production";
+            };
+          }];
+        }
+        {
+          job_name = "grafana";
+          static_configs = [{
+            targets = [ "127.0.0.1:${toString grafanaPort}" ];
+            labels = {
+              service = "grafana";
+              environment = "production";
+            };
+          }];
+          metrics_path = "/metrics";
+        }
+      ];
+
+      ruleFiles = [
+        (pkgs.writeText "homelab-alerts.yml" ''
+          groups:
+            - name: system.rules
+              rules:
+                - alert: HighCPUUsage
+                  expr: 100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+                  for: 5m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "High CPU usage detected"
+                    description: "CPU usage is above 80% for more than 5 minutes"
+
+                - alert: HighMemoryUsage
+                  expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+                  for: 5m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "High memory usage detected"
+                    description: "Memory usage is above 85% for more than 5 minutes"
+
+                - alert: ServiceDown
+                  expr: up == 0
+                  for: 1m
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "Service is down"
+                    description: "{{ $labels.job }} service is down"
+        '')
+      ];
+
+      alertmanagers = lib.mkIf cfg.enableAlerting [{
+        static_configs = [{
+          targets = [ "127.0.0.1:${toString alertmanagerPort}" ];
+        }];
+      }];
+
+      alertmanager = lib.mkIf cfg.enableAlerting {
+        enable = true;
+        port = alertmanagerPort;
+        listenAddress = "127.0.0.1";
+        
+        configuration = {
+          global = {
+            smtp_smarthost = "localhost:587";
+            smtp_from = "mail@gaspardetienne.com";
+          };
+
+          route = {
+            group_by = [ "alertname" ];
+            group_wait = "10s";
+            group_interval = "10s";
+            repeat_interval = "1h";
+            receiver = "default";
+          };
+
+          receivers = [{
+            name = "default";
+            email_configs = [{
+              to = "gaspardetienne97@users.noreply.github.com";
+            }];
+          }];
+        };
+      };
+    };
+
+    # Grafana dashboard service
+    services.grafana = lib.mkIf cfg.enableGrafana {
+      enable = true;
+      
+      settings = {
+        server = {
+          http_port = grafanaPort;
+          http_addr = "127.0.0.1";
+          domain = monitoringDomain;
+          root_url = "https://${monitoringDomain}/";
+        };
+
+        database = {
+          type = "postgres";
+          host = "/run/postgresql";
+          name = "grafana";
+          user = "grafana";
+          password = "";
+        };
+
+        security = {
+          admin_user = "admin";
+          admin_password = "$__file{${config.sops.secrets."grafana/admin_password".path}}";
+          secret_key = "$__file{${config.sops.secrets."grafana/secret_key".path}}";
+          disable_gravatar = true;
+          cookie_secure = true;
+        };
+
+        users = {
+          allow_sign_up = false;
+          allow_org_create = false;
+        };
+
+        auth = {
+          disable_login_form = false;
+        };
+
+        "auth.generic_oauth" = {
+          enabled = true;
+          name = "Authentik";
+          client_id = "$__file{${config.sops.secrets."grafana/oauth_client_id".path}}";
+          client_secret = "$__file{${config.sops.secrets."grafana/oauth_client_secret".path}}";
+          scopes = "openid profile email groups";
+          auth_url = "https://sso.gaspardetienne.com/application/o/authorize/";
+          token_url = "https://sso.gaspardetienne.com/application/o/token/";
+          api_url = "https://sso.gaspardetienne.com/application/o/userinfo/";
+          allow_sign_up = true;
+          # Map Authentik groups to Grafana roles
+          role_attribute_path = "contains(groups[*], 'homelab-admin') && 'Admin' || 'Viewer'";
+          allow_assign_grafana_admin = true;
+          # Redirect to Authentik on logout
+          signout_redirect_url = "https://sso.gaspardetienne.com/application/o/grafana-oidc/end-session/";
+        };
+
+        analytics = {
+          reporting_enabled = false;
+          check_for_updates = false;
+        };
+      };
+
+      provision = {
+        enable = true;
+        
+        datasources.settings = {
+          apiVersion = 1;
+          datasources = [
+            {
+              name = "Prometheus";
+              type = "prometheus";
+              access = "proxy";
+              url = "http://127.0.0.1:${toString prometheusPort}";
+              isDefault = true;
+            }
+            {
+              name = "Loki";
+              type = "loki";
+              access = "proxy";
+              url = "http://127.0.0.1:${toString lokiPort}";
+            }
+          ];
+        };
+
+        dashboards.settings = {
+          apiVersion = 1;
+          providers = [{
+            name = "homelab";
+            orgId = 1;
+            folder = "Homelab";
+            type = "file";
+            disableDeletion = false;
+            updateIntervalSeconds = 300;
+            options.path = "/var/lib/grafana/dashboards";
+          }];
+        };
+      };
+    };
+
+    # Loki log aggregation
+    services.loki = lib.mkIf cfg.enableLoki {
+      enable = true;
+      
+      configuration = {
+        server = {
+          http_listen_port = lokiPort;
+          http_listen_address = "127.0.0.1";
+          grpc_listen_port = 9095;
+          grpc_listen_address = "127.0.0.1";
+        };
+
+        auth_enabled = false;
+
+        ingester = {
+          lifecycler = {
+            address = "127.0.0.1";
+            ring = {
+              kvstore.store = "inmemory";
+              replication_factor = 1;
+            };
+          };
+          chunk_idle_period = "1h";
+          max_chunk_age = "1h";
+          chunk_target_size = 1048576;
+          chunk_retain_period = "30s";
+        };
+
+        schema_config = {
+          configs = [
+            {
+              from = "2020-10-24";
+              store = "boltdb-shipper";
+              object_store = "filesystem";
+              schema = "v11";
+              index = {
+                prefix = "index_";
+                period = "24h";
+              };
+            }
+            {
+              from = "2024-01-01";
+              store = "tsdb";
+              object_store = "filesystem";
+              schema = "v13";
+              index = {
+                prefix = "tsdb_index_";
+                period = "24h";
+              };
+            }
+          ];
+        };
+
+        storage_config = {
+          boltdb_shipper = {
+            active_index_directory = "/var/lib/loki/boltdb-shipper-active";
+            cache_location = "/var/lib/loki/boltdb-shipper-cache";
+          };
+          tsdb_shipper = {
+            active_index_directory = "/var/lib/loki/tsdb-index";
+            cache_location = "/var/lib/loki/tsdb-cache";
+          };
+          filesystem = {
+            directory = "/var/lib/loki/chunks";
+          };
+        };
+
+        limits_config = {
+          reject_old_samples = true;
+          reject_old_samples_max_age = "168h";
+          retention_period = "${toString cfg.retentionDays}d";
+          max_query_series = 10000;
+          max_query_parallelism = 32;
+          tsdb_max_query_parallelism = 512;
+        };
+
+        table_manager = {
+          retention_deletes_enabled = true;
+          retention_period = "${toString cfg.retentionDays}d";
+        };
+
+        compactor = {
+          working_directory = "/var/lib/loki/compactor";
+          compaction_interval = "10m";
+          retention_enabled = true;
+          retention_delete_delay = "2h";
+          retention_delete_worker_count = 150;
+          delete_request_store = "filesystem";
+        };
+
+        query_scheduler = {
+          max_outstanding_requests_per_tenant = 2048;
+        };
+
+        querier = {
+          max_concurrent = 16;
+        };
+      };
+    };
+
+    # Grafana Alloy log shipping (replacing deprecated Promtail)
+    services.alloy = lib.mkIf cfg.enableLoki {
+      enable = true;
+      configPath = pkgs.writeText "alloy-config.alloy" ''
+        // Loki logs client
+        loki.write "default" {
+          endpoint {
+            url = "http://127.0.0.1:${toString lokiPort}/loki/api/v1/push"
+          }
+        }
+
+        // Journal logs source
+        loki.source.journal "systemd" {
+          format_as_json = true
+          max_age       = "12h"
+          labels        = {
+            job  = "systemd-journal",
+            host = "homelab",
+          }
+          forward_to = [loki.process.add_labels.receiver]
+        }
+
+        // Process journal logs to add more labels
+        loki.process "add_labels" {
+          stage.json {
+            expressions = {
+              unit     = "__journal__systemd_unit",
+              priority = "__journal_priority",
+            }
+          }
+          
+          stage.labels {
+            values = {
+              unit     = "",
+              priority = "",
+            }
+          }
+
+          forward_to = [loki.write.default.receiver]
+        }
+
+        // File logs source for Caddy
+        loki.source.file "caddy" {
+          targets = [
+            {__path__ = "/var/log/caddy/*.log", job = "caddy", host = "homelab"},
+          ]
+          forward_to = [loki.write.default.receiver]
+        }
+
+        // File logs source for security logs
+        loki.source.file "security" {
+          targets = [
+            {__path__ = "/var/log/fail2ban.log", job = "security", host = "homelab"},
+          ]
+          forward_to = [loki.write.default.receiver]
+        }
+      '';
+    };
+
+    # Database setup for Grafana
+    services.postgresql = {
+      ensureDatabases = [ "grafana" ];
+      ensureUsers = [{
+        name = "grafana";
+        ensureDBOwnership = true;
+      }];
+    };
+
+    # Create directories
+    systemd.tmpfiles.rules = [
+      "d /var/lib/grafana/dashboards 0755 grafana grafana -"
+    ];
+
+    # Install monitoring packages
+    environment.systemPackages = with pkgs; [
+      prometheus
+      grafana
+      grafana-loki
+      prometheus-alertmanager
+    ];
+  };
+}

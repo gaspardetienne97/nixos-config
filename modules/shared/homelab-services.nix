@@ -3,6 +3,8 @@
 # consume the merged set. See docs/plans/2026-07-26-declarative-auth-design.md
 { lib, config, ... }:
 {
+  imports = [ ./config.nix ];
+
   options.homelab = {
     domain = lib.mkOption {
       type = lib.types.str;
@@ -63,8 +65,15 @@
             description = "Homepage tile; null = no tile.";
             type = lib.types.nullOr (lib.types.submodule {
               options = {
-                category = lib.mkOption { type = lib.types.str; };
-                description = lib.mkOption { type = lib.types.str; default = ""; };
+                category = lib.mkOption {
+                  type = lib.types.str;
+                  description = "Homepage category the tile is grouped under.";
+                };
+                description = lib.mkOption {
+                  type = lib.types.str;
+                  default = "";
+                  description = "Short blurb shown on the homepage tile.";
+                };
                 widget = lib.mkOption {
                   type = lib.types.nullOr (lib.types.attrsOf lib.types.anything);
                   default = null;
