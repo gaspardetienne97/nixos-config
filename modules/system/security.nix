@@ -438,18 +438,27 @@
       ];
     };
 
-    # Under lockdown=integrity auditctl cannot set the backlog (-b) at runtime; the kernel
-    # cmdline already sets audit_backlog_limit. NixOS's generated rules lead with -b and
-    # auditctl -R aborts on it, leaving ALL rules unloaded. Load an equivalent rules file
-    # without the -b line instead.
+    # lockdown=integrity rejects ALL audit control operations (-b/-f/-r/-e) at runtime,
+    # not just -b: auditctl -R aborts at the first control line, leaving ALL rules
+    # unloaded. NixOS's generated rules lead with -b/-f/-r, so load a rules file with
+    # only -D + the watch/syscall rules instead. Omitting -f 1 (printk) and -r 0
+    # changes nothing: both are the kernel defaults. The backlog is already set at
+    # boot via the audit_backlog_limit kernel cmdline parameter.
     systemd.services.audit-rules-nixos.serviceConfig.ExecStart =
       lib.mkIf config.modules.security.auditLogging (
         let
           rulesFile = pkgs.writeText "audit-nolockdown.rules" (lib.concatStringsSep "\n" (
-            [ "-D" "-f 1" "-r 0" ] ++ config.security.audit.rules
+            [ "-D" ] ++ config.security.audit.rules
           ) + "\n");
         in
         lib.mkForce "${config.security.audit.package or pkgs.audit}/bin/auditctl -R ${rulesFile}"
+      );
+
+    # `auditctl -e 0` (the default ExecStopPost) is likewise blocked under lockdown;
+    # disabling audit at stop is impossible and not desired. No-op it.
+    systemd.services.audit-rules-nixos.serviceConfig.ExecStopPost =
+      lib.mkIf config.modules.security.auditLogging (
+        lib.mkForce "${pkgs.coreutils}/bin/true"
       );
 
     # System Resource Limits
