@@ -568,7 +568,8 @@
       lidarr.after = [ "systemd-tmpfiles-setup.service" ];
       bazarr.after = [ "systemd-tmpfiles-setup.service" ];
       jellyfin.after = [ "systemd-tmpfiles-setup.service" ];
-      qbittorrent.after = [ "systemd-tmpfiles-setup.service" ];
+      # qbittorrent's sandbox binds /run/nscd; order after nscd so the mount source exists
+      qbittorrent.after = [ "systemd-tmpfiles-setup.service" "nscd.service" ];
 
       # Set proper umask for file permissions
       jellyfin.serviceConfig.UMask = lib.mkForce "0002";

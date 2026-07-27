@@ -92,13 +92,16 @@ in {
       exporters = {
         node = {
           enable = true;
-          enabledCollectors = [ 
-            "systemd" 
-            "processes" 
-            "interrupts" 
-            "tcpstat" 
+          # nixarr's monitoring module also defines enabledCollectors (systemd/tcpstat/network_route);
+          # lists would concatenate and node_exporter >= 1.12 rejects repeated flags. Force the union.
+          enabledCollectors = lib.mkForce [
+            "systemd"
+            "processes"
+            "interrupts"
+            "tcpstat"
             "netstat"
             "mountstats"
+            "network_route"
           ];
           port = 9100;
           listenAddress = "127.0.0.1";
