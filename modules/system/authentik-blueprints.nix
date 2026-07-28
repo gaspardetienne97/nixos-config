@@ -21,10 +21,12 @@ let
   forwardKeys = lib.attrNames forwardServices; # attrNames is sorted → deterministic output
   oidcKeys = lib.attrNames oidcServices;
 
-  # OAuth2 providers/apps are hand-maintained in this table because their
-  # client secrets must never rotate (state: created). One entry per
-  # native-OIDC integration; the attr name must match the homelab.services
-  # registry key. Adding/removing an OIDC integration is a single edit here.
+  # OAuth2 providers/apps are hand-maintained in this table: their client
+  # credentials live outside Nix (Immich's DB, Jellyfin's plugin config, sops
+  # for Grafana), so the blueprint never declares client_id/client_secret and
+  # relies on partial updates to leave them alone. One entry per native-OIDC
+  # integration; the attr name must match the homelab.services registry key.
+  # Adding/removing an OIDC integration is a single edit here.
   oidcProviders = {
     grafana = {
       appName = "Grafana";
@@ -56,7 +58,7 @@ let
       throw ''
         homelab.services.${key} is registered with auth = "oidc" but has no OAuth2
         provider/application blueprint: add an OAuth2 provider + app for ${key} to
-        authentik-blueprints.nix oidc section (and keep it state: created).''
+        authentik-blueprints.nix oidcProviders table.''
   ) oidcKeys;
 
   groupUnion = svcs: lib.unique (lib.naturalSort (lib.concatMap (s: s.groups) (lib.attrValues svcs)));
@@ -262,9 +264,9 @@ let
     ++ legacyAbsentEntries;
 
   # ── OIDC document ──────────────────────────────────────────────────────────
-  # Scope mapping + OAuth2 providers are hand-maintained (state: created means
-  # "create once, never update" — prevents client_secret rotation which would
-  # break Grafana/Immich/Jellyfin config stored in sops secrets). Groups are
+  # Scope mapping + OAuth2 providers are hand-maintained (see oidcProviders:
+  # client credentials are never declared, so partial updates leave the
+  # Grafana/Immich/Jellyfin client secrets untouched). Groups are
   # re-declared here under different blueprint ids (oidc-group-*) but the same
   # identifiers, since !KeyOf cannot reference entries in another file; both
   # files reconcile to the same group objects.
@@ -287,16 +289,23 @@ let
     name: redirectUris:
     ''
       - model: authentik_providers_oauth2.oauth2provider
-        state: created
+        # state: present, not created: the importer applies partial updates to
+        # existing objects (importer.py sets partial=True), so fields we omit —
+        # crucially client_id/client_secret — are left untouched, while fields
+        # we do declare are enforced. state: created would skip these entirely
+        # and the signing_key below would never reach existing providers.
+        state: present
         id: provider-${name}-oidc
         identifiers:
           name: "${lib.toSentenceCase name} OAuth2"
         attrs:
           name: "${lib.toSentenceCase name} OAuth2"
           authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-          # Required by the provider serializer; inert for existing providers
-          # (state: created skips them) but needed to rebuild from scratch.
           invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          # Without a signing key authentik signs id_tokens with HS256 and serves
+          # an empty JWKS; Immich (oauth4webapi) rejects that with "unexpected JWT
+          # alg header parameter". A signing key switches id_tokens to RS256.
+          signing_key: !Find [authentik_crypto.certificatekeypair, [name, "authentik Self-signed Certificate"]]
           sub_mode: hashed_user_id
           include_claims_in_id_token: true
           property_mappings:
