@@ -347,6 +347,222 @@ let
       }
     ) checkedOidcKeys;
 
+  # ── Guest onboarding document ──────────────────────────────────────────────
+  # Two supported ways in, because authentik cannot combine them into one:
+  # an invitation carries flow context that a social-login redirect discards
+  # (see goauthentik/authentik#17293), so invite-gated Google signup is not
+  # currently expressible.
+  #
+  #   1. Invitation link  → local account (username + password), invite-gated.
+  #      One flow per group, because group assignment must come from the
+  #      UserWriteStage's create_users_group; invitations cannot carry groups
+  #      in fixed_data (they need DB relations established post-creation).
+  #   2. "Continue with Google" → only links to an account that already exists
+  #      with that email (user_matching_mode: email_link). Unknown Google users
+  #      hit the deny flow below, so this is not open self-signup.
+  #
+  # homelab-invite drives both: it either mints an invitation token for (1) or
+  # pre-creates the user in the target group for (2).
+
+  # Groups worth inviting into — everything except the admin group.
+  invitableGroups = lib.filter (g: g != "homelab-admin") allGroups;
+
+  mkEnrollmentFlow = group: ''
+    - model: authentik_flows.flow
+      state: present
+      id: "flow-enroll-${group}"
+      identifiers:
+        slug: "homelab-enroll-${group}"
+      attrs:
+        name: "Homelab Enrollment (${group})"
+        title: "Welcome! Create your account"
+        designation: enrollment
+        authentication: require_unauthenticated
+
+    # continue_flow_without_invitation: false is the gate — reaching the flow
+    # without a valid ?itoken= dead-ends here instead of creating an account.
+    - model: authentik_stages_invitation.invitationstage
+      state: present
+      id: "stage-invitation-${group}"
+      identifiers:
+        name: "homelab-invitation-${group}"
+      attrs:
+        continue_flow_without_invitation: false
+
+    - model: authentik_stages_user_write.userwritestage
+      state: present
+      id: "stage-user-write-${group}"
+      identifiers:
+        name: "homelab-user-write-${group}"
+      attrs:
+        user_creation_mode: always_create
+        user_type: internal
+        user_path_template: "users/${group}"
+        create_users_group: !KeyOf "guest-group-${group}"
+
+    - model: authentik_flows.flowstagebinding
+      state: present
+      identifiers:
+        target: !KeyOf "flow-enroll-${group}"
+        stage: !KeyOf "stage-invitation-${group}"
+        order: 5
+      attrs:
+        evaluate_on_plan: true
+        re_evaluate_policies: true
+
+    - model: authentik_flows.flowstagebinding
+      state: present
+      identifiers:
+        target: !KeyOf "flow-enroll-${group}"
+        stage: !KeyOf "stage-prompt-credentials"
+        order: 10
+
+    - model: authentik_flows.flowstagebinding
+      state: present
+      identifiers:
+        target: !KeyOf "flow-enroll-${group}"
+        stage: !KeyOf "stage-prompt-details"
+        order: 15
+
+    - model: authentik_flows.flowstagebinding
+      state: present
+      identifiers:
+        target: !KeyOf "flow-enroll-${group}"
+        stage: !KeyOf "stage-user-write-${group}"
+        order: 20
+
+    - model: authentik_flows.flowstagebinding
+      state: present
+      identifiers:
+        target: !KeyOf "flow-enroll-${group}"
+        stage: !KeyOf "stage-user-login"
+        order: 100
+  '';
+
+  mkPromptField = id: fieldKey: label: type: order: ''
+    - model: authentik_stages_prompt.prompt
+      state: present
+      id: "${id}"
+      identifiers:
+        name: "homelab-field-${fieldKey}"
+      attrs:
+        field_key: "${fieldKey}"
+        label: "${label}"
+        type: ${type}
+        required: true
+        placeholder: "${label}"
+        placeholder_expression: false
+        order: ${toString order}
+  '';
+
+  guestSharedEntries = [
+    (mkPromptField "prompt-username" "username" "Username" "username" 0)
+    (mkPromptField "prompt-password" "password" "Password" "password" 1)
+    (mkPromptField "prompt-password-repeat" "password_repeat" "Password (repeat)" "password" 2)
+    (mkPromptField "prompt-name" "name" "Name" "text" 0)
+    (mkPromptField "prompt-email" "email" "Email" "email" 1)
+    ''
+      - model: authentik_stages_prompt.promptstage
+        state: present
+        id: "stage-prompt-credentials"
+        identifiers:
+          name: "homelab-prompt-credentials"
+        attrs:
+          fields:
+            - !KeyOf "prompt-username"
+            - !KeyOf "prompt-password"
+            - !KeyOf "prompt-password-repeat"
+    ''
+    ''
+      - model: authentik_stages_prompt.promptstage
+        state: present
+        id: "stage-prompt-details"
+        identifiers:
+          name: "homelab-prompt-details"
+        attrs:
+          fields:
+            - !KeyOf "prompt-name"
+            - !KeyOf "prompt-email"
+    ''
+    ''
+      - model: authentik_stages_user_login.userloginstage
+        state: present
+        id: "stage-user-login"
+        identifiers:
+          name: "homelab-user-login"
+    ''
+  ];
+
+  # Google source: links to pre-created accounts by email, never self-enrolls.
+  googleEntries = lib.optionals (config.modules.authentik.googleClientId != null) [
+    ''
+      # Unknown Google users land here instead of creating an account.
+      - model: authentik_flows.flow
+        state: present
+        id: "flow-source-deny"
+        identifiers:
+          slug: "homelab-source-deny"
+        attrs:
+          name: "Homelab Source Enrollment Denied"
+          title: "No access yet"
+          designation: enrollment
+          authentication: require_unauthenticated
+
+      - model: authentik_stages_deny.denystage
+        state: present
+        id: "stage-source-deny"
+        identifiers:
+          name: "homelab-source-deny"
+        attrs:
+          deny_message: "This Google account isn't set up for access yet. Ask Gaspard for an invite."
+
+      - model: authentik_flows.flowstagebinding
+        state: present
+        identifiers:
+          target: !KeyOf "flow-source-deny"
+          stage: !KeyOf "stage-source-deny"
+          order: 0
+    ''
+    ''
+      # consumer_secret comes from GOOGLE_OAUTH_CLIENT_SECRET in the sops-managed
+      # authentik_env file. Redirect URI to register with Google:
+      #   https://${config.modules.authentik.domain}/source/oauth/callback/google/
+      - model: authentik_sources_oauth.oauthsource
+        state: present
+        id: "source-google"
+        identifiers:
+          slug: google
+        attrs:
+          name: Google
+          enabled: true
+          provider_type: google
+          consumer_key: "${config.modules.authentik.googleClientId}"
+          consumer_secret: !Env GOOGLE_OAUTH_CLIENT_SECRET
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-source-authentication]]
+          enrollment_flow: !KeyOf "flow-source-deny"
+          user_matching_mode: email_link
+    ''
+    ''
+      # Put the "Continue with Google" button on the normal login page.
+      - model: authentik_stages_identification.identificationstage
+        state: present
+        identifiers:
+          name: default-authentication-identification
+        attrs:
+          sources:
+            - !KeyOf "source-google"
+    ''
+  ];
+
+  # Groups are re-declared here (guest-group-* ids, same name identifiers) because
+  # !KeyOf cannot reference entries in another document; all three files
+  # reconcile to the same group objects.
+  guestEntries =
+    map (mkGroup "guest-group-") invitableGroups
+    ++ guestSharedEntries
+    ++ map mkEnrollmentFlow invitableGroups
+    ++ googleEntries;
+
   mkDocument = name: entries: ''
     ${header}version: 1
     metadata:
@@ -361,4 +577,5 @@ in
 {
   groupsApps = mkDocument "Homelab Groups and Applications" groupsAppsEntries;
   oidc = mkDocument "Homelab OIDC Providers" oidcEntries;
+  guestOnboarding = mkDocument "Homelab Guest Onboarding" guestEntries;
 }

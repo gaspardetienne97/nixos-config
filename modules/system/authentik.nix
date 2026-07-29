@@ -44,6 +44,9 @@ let
     mkdir -p $out/custom
     cp ${pkgs.writeText "groups-apps.yaml" blueprints.groupsApps} $out/custom/groups-apps.yaml
     cp ${pkgs.writeText "oidc.yaml" blueprints.oidc} $out/custom/oidc.yaml
+    cp ${
+      pkgs.writeText "guest-onboarding.yaml" blueprints.guestOnboarding
+    } $out/custom/guest-onboarding.yaml
   '';
 in
 
@@ -61,6 +64,19 @@ in
       type = lib.types.str;
       default = "gaspardetienne97@users.noreply.github.com";
       description = "Administrator email address";
+    };
+
+    googleClientId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "1234567890-abc.apps.googleusercontent.com";
+      description = ''
+        OAuth client ID from Google Cloud Console. When null the Google login
+        source is not created at all. The matching client secret must be set as
+        GOOGLE_OAUTH_CLIENT_SECRET in the sops-managed authentik_env file, and
+        the client's authorised redirect URI must be
+        https://<domain>/source/oauth/callback/google/
+      '';
     };
   };
 
