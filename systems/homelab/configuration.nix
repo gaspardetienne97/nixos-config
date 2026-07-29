@@ -8,6 +8,7 @@
   emdash,
   codex-nixos,
   codex-nixos-src,
+  nix-minecraft,
   ...
 }:
 
@@ -32,6 +33,7 @@
     ../../modules/system/syncyomi.nix
     ../../modules/system/rustdesk.nix
     ../../modules/system/tailscale.nix
+    ../../modules/system/minecraft.nix
     ./hardware-configuration.nix
   ];
 
@@ -68,6 +70,13 @@
         };
       };
       tailscale.enable = true;
+      minecraft = {
+        enable = true;
+        motd = "Gaspard's server";
+        # Minecraft has no OIDC: online-mode verifies players against Microsoft
+        # and this list decides who may join. Add friends as username = UUID.
+        whitelist = { };
+      };
       #nextcloud.enable = true;
       homepage.enable = true;
       nixarr.enable = true;
@@ -220,6 +229,7 @@
   # Allow unfree packages
   nixpkgs.config.allowUnfree = true;
   nixpkgs.overlays = [
+    nix-minecraft.overlay
     (import ../../overlays/immich-go.nix)
     (import ../../overlays/sudo-mcp.nix)
     ((import ../../overlays/emdash.nix) emdash)
