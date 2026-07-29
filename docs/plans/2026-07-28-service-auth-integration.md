@@ -81,6 +81,23 @@ Redirect URI: `https://stream.gaspardetienne.com/TwoFactorAuth/Oidc/Callback/<sl
 where the slug comes from the provider's name inside the plugin — keep it
 called "Authentik" so it matches the generated blueprint.
 
+Plugin settings that the working configuration needs:
+
+- **Scopes** must include `groups`, i.e. `openid profile email groups`.
+  authentik only emits a scope mapping the client actually asks for, so without
+  it every account looks group-less and sign-in fails with "not in a group
+  allowed to sign in here".
+- **Allowed groups** `homelab-admin`, `family`, `friends`; **Admin groups**
+  `homelab-admin`. Enter them as plain values — punctuation pasted from
+  formatted text ends up inside the comparison.
+- **Username claim** `preferred_username`, so accounts are named `alice` rather
+  than a UUID.
+- **Auto-create accounts** with a **template user**, otherwise every new person
+  needs a hand-made Jellyfin account and sign-in fails with "No matching
+  Jellyfin account". Existing accounts (yours) are attached instead through
+  Setup > Link a new provider; note upstream issue #95, where link state can be
+  lost before the callback.
+
 The LDAP outpost remains implemented behind `modules.authentik.ldapOutpost`,
 now set to `false`.
 
