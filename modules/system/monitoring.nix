@@ -11,6 +11,68 @@ let
   monitoringDomain = "monitoring.gaspardetienne.com";
   # Authentik's public domain, so the OIDC endpoints below follow it if it moves
   authentikDomain = config.modules.authentik.domain;
+
+  textfileDir = "/var/lib/prometheus-node-exporter-textfile";
+
+  # Apps whose id_tokens are signed by authentik, derived from the same registry
+  # the blueprints use, so a new OIDC integration is monitored automatically.
+  # Slug convention matches authentik-blueprints.nix: <service>-oidc.
+  oidcApps = map (key: "${key}-oidc") (
+    lib.attrNames (lib.filterAttrs (_: s: s.auth == "oidc") config.homelab.services)
+  );
+
+  # Probes what clients actually see. authentik publishes the signing certificate
+  # in the JWKS x5c field, so no API token is needed, and both failure modes we
+  # have hit show up here: an expired certificate (Jellyfin rejects the id_token
+  # with IDX10249) and a provider with no signing key at all (empty JWKS, tokens
+  # silently downgrade to HS256).
+  oidcCertMetrics = pkgs.writeShellApplication {
+    name = "authentik-oidc-cert-metrics";
+    runtimeInputs = with pkgs; [
+      curl
+      jq
+      openssl
+      coreutils
+    ];
+    text = ''
+      set -euo pipefail
+      out="${textfileDir}/authentik_oidc.prom"
+      tmp="$out.$$"
+
+      {
+        echo "# HELP authentik_oidc_probe_success Whether the JWKS endpoint could be read."
+        echo "# TYPE authentik_oidc_probe_success gauge"
+        echo "# HELP authentik_oidc_jwks_keys Number of keys published for the app."
+        echo "# TYPE authentik_oidc_jwks_keys gauge"
+        echo "# HELP authentik_oidc_cert_expiry_timestamp_seconds Signing certificate notAfter."
+        echo "# TYPE authentik_oidc_cert_expiry_timestamp_seconds gauge"
+      } > "$tmp"
+
+      for app in ${lib.concatStringsSep " " oidcApps}; do
+        if ! jwks=$(curl -fsS --max-time 10 \
+             "https://${authentikDomain}/application/o/$app/jwks/"); then
+          echo "authentik_oidc_probe_success{app=\"$app\"} 0" >> "$tmp"
+          continue
+        fi
+        echo "authentik_oidc_probe_success{app=\"$app\"} 1" >> "$tmp"
+
+        keys=$(printf '%s' "$jwks" | jq '.keys | length')
+        echo "authentik_oidc_jwks_keys{app=\"$app\"} $keys" >> "$tmp"
+        [ "$keys" -gt 0 ] || continue
+
+        # x5c is base64 DER; absent if the provider signs without a certificate.
+        x5c=$(printf '%s' "$jwks" | jq -r '.keys[0].x5c[0] // empty')
+        [ -n "$x5c" ] || continue
+
+        notafter=$(printf '%s' "$x5c" | base64 -d \
+          | openssl x509 -inform DER -noout -enddate | cut -d= -f2)
+        echo "authentik_oidc_cert_expiry_timestamp_seconds{app=\"$app\"} $(date -d "$notafter" +%s)" >> "$tmp"
+      done
+
+      # The textfile collector requires an atomic swap, not a partial file.
+      mv "$tmp" "$out"
+    '';
+  };
   prometheusPort = 9090;
   grafanaPort = 3001;
   lokiPort = 3100;
@@ -107,6 +169,9 @@ in {
           ];
           port = 9100;
           listenAddress = "127.0.0.1";
+          # Picks up the OIDC certificate metrics written by
+          # authentik-oidc-cert-metrics.service below.
+          extraFlags = [ "--collector.textfile.directory=${textfileDir}" ];
         };
 
         postgres = {
@@ -220,6 +285,47 @@ in {
                   annotations:
                     summary: "Service is down"
                     description: "{{ $labels.job }} service is down"
+
+            # SSO breaks silently: an expired signing certificate or a provider
+            # that lost its key only surfaces when someone fails to log in, and
+            # then only on strict clients. Watch it directly.
+            - name: authentik.rules
+              rules:
+                - alert: AuthentikSigningCertExpiringSoon
+                  expr: (authentik_oidc_cert_expiry_timestamp_seconds - time()) / 86400 < 30
+                  for: 1h
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "authentik signing certificate expires in under 30 days"
+                    description: "{{ $labels.app }} certificate expires in {{ $value | printf \"%.0f\" }} days. authentik never renews it; generate a new one under System > Certificates and point modules.authentik.signingCertificate at it."
+
+                - alert: AuthentikSigningCertExpired
+                  expr: (authentik_oidc_cert_expiry_timestamp_seconds - time()) <= 0
+                  for: 5m
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "authentik signing certificate has expired"
+                    description: "{{ $labels.app }} id_tokens are being rejected by strict clients (Jellyfin fails with IDX10249)."
+
+                - alert: AuthentikProviderMissingSigningKey
+                  expr: authentik_oidc_jwks_keys == 0
+                  for: 15m
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "authentik provider has no signing key"
+                    description: "{{ $labels.app }} publishes an empty JWKS, so id_tokens fall back to HS256 and clients such as Immich reject them."
+
+                - alert: AuthentikOidcProbeFailing
+                  expr: authentik_oidc_probe_success == 0
+                  for: 30m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "Cannot read authentik JWKS"
+                    description: "The JWKS endpoint for {{ $labels.app }} is unreachable, so certificate expiry is no longer being monitored."
         '')
       ];
 
@@ -526,7 +632,28 @@ in {
     # Create directories
     systemd.tmpfiles.rules = [
       "d /var/lib/grafana/dashboards 0755 grafana grafana -"
+      "d ${textfileDir} 0755 root root -"
     ];
+
+    systemd.services.authentik-oidc-cert-metrics = {
+      description = "Export authentik OIDC signing certificate metrics";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe oidcCertMetrics;
+      };
+    };
+
+    systemd.timers.authentik-oidc-cert-metrics = {
+      description = "Check authentik OIDC signing certificates daily";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "10m";
+        OnUnitActiveSec = "1d";
+        Persistent = true;
+      };
+    };
 
     # Install monitoring packages
     environment.systemPackages = with pkgs; [
