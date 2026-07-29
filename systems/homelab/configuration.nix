@@ -45,7 +45,12 @@
       backup.enable = true;
       #firefly.enable = true;
       ollama.enable = true;
-      authentik.enable = true;
+      authentik = {
+        enable = true;
+        # Public identifier, not a secret. Its client secret lives in sops as
+        # GOOGLE_OAUTH_CLIENT_SECRET inside authentik_env.
+        googleClientId = "280271144234-dlg3vov266g70c28o9eu97srqbijs77o.apps.googleusercontent.com";
+      };
       syncyomi.enable = true;
       rustdesk = {
         enable = true;
