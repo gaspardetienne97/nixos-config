@@ -309,7 +309,9 @@ let
           # Without a signing key authentik signs id_tokens with HS256 and serves
           # an empty JWKS; Immich (oauth4webapi) rejects that with "unexpected JWT
           # alg header parameter". A signing key switches id_tokens to RS256.
-          signing_key: !Find [authentik_crypto.certificatekeypair, [name, "authentik Self-signed Certificate"]]
+          # Watch the certificate's expiry: authentik never renews it, and once
+          # lapsed Jellyfin rejects every id_token with IDX10249.
+          signing_key: !Find [authentik_crypto.certificatekeypair, [name, "${config.modules.authentik.signingCertificate}"]]
           sub_mode: hashed_user_id
           include_claims_in_id_token: true
           property_mappings:

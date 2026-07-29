@@ -161,6 +161,22 @@ in
       '';
     };
 
+    signingCertificate = lib.mkOption {
+      type = lib.types.str;
+      default = "authentik Self-signed Certificate";
+      description = ''
+        Name of the certificate authentik signs OIDC id_tokens with.
+
+        The built-in self-signed certificate is only created when a certificate
+        of that name does not exist — authentik never checks its expiry and
+        never renews it. Once it lapses, strict clients reject every id_token
+        (Jellyfin's .NET stack validates certificate lifetime; Immich's does
+        not, so the failure looks service-specific). Point this at a
+        long-lived certificate generated under System > Certificates to avoid
+        a silent annual outage.
+      '';
+    };
+
     ldapOutpost = lib.mkOption {
       type = lib.types.bool;
       default = false;
