@@ -179,6 +179,16 @@ in
 
     environment.systemPackages = lib.optional config.modules.authentik.inviteCli inviteCli;
 
+    # Declared here rather than in modules/shared/secrets.nix so the CLI and the
+    # blueprint that provisions its token stay in one place. Same value as
+    # AUTHENTIK_API_TOKEN inside authentik_env, but readable by the admin user.
+    sops.secrets = lib.mkIf config.modules.authentik.inviteCli {
+      "authentik/api_token" = {
+        owner = config.defaultConfigurationOptions.username;
+        mode = "0400";
+      };
+    };
+
     # authentik-nix handles user/group creation automatically - do not define them here
 
     # Main Authentik service configuration using authentik-nix
