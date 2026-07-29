@@ -161,6 +161,18 @@ in
       '';
     };
 
+    ldapOutpost = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Run an LDAP outpost, so clients that cannot do OIDC can still
+        authenticate against Authentik. Jellyfin is the reason it exists — its
+        SSO plugin is archived and never supported native TV/phone clients.
+        Note that an LDAP bind needs a password, so accounts onboarded through
+        Google alone cannot use it until they set one.
+      '';
+    };
+
     googleClientId = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -187,6 +199,58 @@ in
         owner = config.defaultConfigurationOptions.username;
         mode = "0400";
       };
+    };
+
+    # LDAP outpost. Its API token is minted by authentik when the blueprint
+    # creates the outpost, keyed on a UUID we cannot predict, so rather than
+    # hardcoding it we fetch it once per start with the admin token and hand it
+    # to the outpost through a runtime environment file.
+    services.authentik-ldap = lib.mkIf config.modules.authentik.ldapOutpost {
+      enable = true;
+      environmentFile = "/run/authentik-ldap-token/env";
+    };
+
+    systemd.services.authentik-ldap-token = lib.mkIf config.modules.authentik.ldapOutpost {
+      description = "Fetch the LDAP outpost's API token from authentik";
+      after = [ "authentik.service" ];
+      requires = [ "authentik.service" ];
+      before = [ "authentik-ldap.service" ];
+      wantedBy = [ "authentik-ldap.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        RuntimeDirectory = "authentik-ldap-token";
+        RuntimeDirectoryMode = "0700";
+        UMask = "0077";
+      };
+      path = with pkgs; [
+        curl
+        jq
+      ];
+      script = ''
+        set -euo pipefail
+        token=$(cat ${config.sops.secrets."authentik/api_token".path})
+        api() { curl -fsSL -H "Authorization: Bearer $token" "http://localhost:9000/api/v3$1"; }
+
+        # Wait for authentik to answer and for the blueprint to have created the
+        # outpost; on a fresh boot the worker may still be applying blueprints.
+        for _ in $(seq 1 60); do
+          pk=$(api "/outposts/instances/?name=LDAP%20outpost" | jq -r '.results[0].pk // empty') && [ -n "$pk" ] && break
+          sleep 5
+        done
+        if [ -z "''${pk:-}" ]; then
+          echo "LDAP outpost not found in authentik after 5 minutes" >&2
+          exit 1
+        fi
+
+        key=$(api "/core/tokens/ak-outpost-$pk-api/view_key/" | jq -r .key)
+        umask 077
+        cat > /run/authentik-ldap-token/env <<EOF
+        AUTHENTIK_HOST=http://localhost:9000
+        AUTHENTIK_INSECURE=true
+        AUTHENTIK_TOKEN=$key
+        EOF
+      '';
     };
 
     # authentik-nix handles user/group creation automatically - do not define them here

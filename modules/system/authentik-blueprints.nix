@@ -367,6 +367,11 @@ let
   # Groups worth inviting into — everything except the admin group.
   invitableGroups = lib.filter (g: g != "homelab-admin") allGroups;
 
+  # LDAP base DN, derived from the domain: gaspardetienne.com → dc=gaspardetienne,dc=com
+  ldapBaseDn = lib.concatMapStringsSep "," (p: "dc=${p}") (
+    lib.splitString "." config.homelab.domain
+  );
+
   mkEnrollmentFlow = group: ''
     - model: authentik_flows.flow
       state: present
@@ -576,12 +581,70 @@ let
     ''
   ];
 
+  # LDAP outpost, for clients that cannot do OIDC. Jellyfin is the reason it
+  # exists: its SSO plugin was archived in 2026 and never worked on native
+  # clients (TV/phone apps) anyway, whereas LDAP does. Note that an LDAP bind
+  # needs a password, so accounts onboarded through Google alone cannot use it
+  # until they set one — see docs/plans/2026-07-28-service-auth-integration.md.
+  ldapEntries = lib.optionals config.modules.authentik.ldapOutpost (
+    [
+      ''
+        - model: authentik_providers_ldap.ldapprovider
+          state: present
+          id: "provider-ldap"
+          identifiers:
+            name: "LDAP"
+          attrs:
+            name: "LDAP"
+            base_dn: "${ldapBaseDn}"
+            # LDAP reuses the generic provider flow fields as its bind/unbind flows.
+            authorization_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+            invalidation_flow: !Find [authentik_flows.flow, [slug, default-invalidation-flow]]
+            search_mode: direct
+            bind_mode: direct
+            mfa_support: false
+      ''
+      ''
+        - model: authentik_core.application
+          state: present
+          id: "app-ldap"
+          identifiers:
+            slug: ldap
+          attrs:
+            name: "LDAP"
+            slug: ldap
+            provider: !KeyOf "provider-ldap"
+      ''
+    ]
+    # Anyone who may reach an LDAP-backed service has to be able to bind, so
+    # this is bound to every group rather than just the invitable ones.
+    ++ mkBindings {
+      targetId = "app-ldap";
+      groupIdPrefix = "guest-group-";
+      groups = allGroups;
+    }
+    ++ [
+      ''
+        - model: authentik_outposts.outpost
+          state: present
+          id: "outpost-ldap"
+          identifiers:
+            name: "LDAP outpost"
+          attrs:
+            type: ldap
+            providers:
+              - !KeyOf "provider-ldap"
+      ''
+    ]
+  );
+
   guestEntries =
-    map (mkGroup "guest-group-") invitableGroups
+    map (mkGroup "guest-group-") allGroups
     ++ guestSharedEntries
     ++ map mkEnrollmentFlow invitableGroups
     ++ googleEntries
-    ++ inviteTokenEntries;
+    ++ inviteTokenEntries
+    ++ ldapEntries;
 
   mkDocument = name: entries: ''
     ${header}version: 1
