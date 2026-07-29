@@ -48,6 +48,91 @@ let
       pkgs.writeText "guest-onboarding.yaml" blueprints.guestOnboarding
     } $out/custom/guest-onboarding.yaml
   '';
+
+  # Onboarding helper. Invitations and users are runtime data, not config, so
+  # they are created through the API rather than declared in a blueprint.
+  inviteCli = pkgs.writeShellApplication {
+    name = "homelab-invite";
+    runtimeInputs = with pkgs; [
+      curl
+      jq
+      coreutils
+    ];
+    text = ''
+      set -euo pipefail
+
+      AUTHENTIK="https://${config.modules.authentik.domain}"
+      TOKEN_FILE="''${AUTHENTIK_TOKEN_FILE:-${
+        config.sops.secrets."authentik/api_token".path or "/run/secrets/authentik/api_token"
+      }}"
+
+      usage() {
+        cat <<'EOF'
+      homelab-invite — onboard someone onto the homelab
+
+        homelab-invite link <group> [days]
+            Mint an invitation link. They open it, pick a username and
+            password, and land in <group>. Default validity: 7 days.
+
+        homelab-invite google <email> <username> <group>
+            Pre-create an account so that address can use "Continue with
+            Google" straight away. No password is ever set.
+
+        homelab-invite list
+            Show outstanding invitations.
+
+      Groups: family, friends (admin accounts are made by hand on purpose).
+      EOF
+      }
+
+      api() {
+        local method="$1" path="$2"
+        shift 2
+        curl -fsSL -X "$method" "$AUTHENTIK/api/v3$path" \
+          -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
+          -H "Content-Type: application/json" "$@"
+      }
+
+      cmd_link() {
+        local group="$1" days="''${2:-7}" flow_pk expires token
+        flow_pk=$(api GET "/flows/instances/homelab-enroll-$group/" | jq -r .pk)
+        expires=$(date -u -d "+$days days" +%Y-%m-%dT%H:%M:%SZ)
+        token=$(api POST /stages/invitation/invitations/ -d "$(jq -n \
+          --arg name "invite-$group-$(date +%s)" \
+          --arg flow "$flow_pk" \
+          --arg expires "$expires" \
+          '{name: $name, flow: $flow, expires: $expires, single_use: true, fixed_data: {}}' \
+        )" | jq -r .pk)
+        echo "Invitation for '$group', valid $days days:"
+        echo "  $AUTHENTIK/if/flow/homelab-enroll-$group/?itoken=$token"
+      }
+
+      cmd_google() {
+        local email="$1" username="$2" group="$3" group_pk user_pk
+        group_pk=$(api GET "/core/groups/?name=$group" | jq -r '.results[0].pk')
+        if [ "$group_pk" = "null" ]; then
+          echo "No such group: $group" >&2
+          exit 1
+        fi
+        user_pk=$(api POST /core/users/ -d "$(jq -n \
+          --arg username "$username" --arg email "$email" \
+          --arg group_pk "$group_pk" --arg group "$group" \
+          '{username: $username, name: $username, email: $email, type: "internal",
+            groups: [$group_pk], path: ("users/" + $group)}' \
+        )" | jq -r .pk)
+        echo "Created $username <$email> in '$group' (pk $user_pk)."
+        echo "Tell them to open $AUTHENTIK and choose \"Continue with Google\"."
+      }
+
+      case "''${1:-}" in
+        link)   [ $# -ge 2 ] || { usage; exit 1; }; cmd_link "$2" "''${3:-7}" ;;
+        google) [ $# -eq 4 ] || { usage; exit 1; }; cmd_google "$2" "$3" "$4" ;;
+        list)   api GET /stages/invitation/invitations/ \
+                  | jq -r '.results[] | "\(.name)\t expires \(.expires)\t \(.pk)"' ;;
+        *)      usage; exit 1 ;;
+      esac
+    '';
+  };
 in
 
 {
@@ -66,6 +151,16 @@ in
       description = "Administrator email address";
     };
 
+    inviteCli = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Install the homelab-invite CLI and provision the API token it uses.
+        Requires AUTHENTIK_API_TOKEN in the sops-managed authentik_env file and
+        the same value as the authentik/api_token secret.
+      '';
+    };
+
     googleClientId = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -81,6 +176,8 @@ in
   };
 
   config = lib.mkIf config.modules.authentik.enable {
+
+    environment.systemPackages = lib.optional config.modules.authentik.inviteCli inviteCli;
 
     # authentik-nix handles user/group creation automatically - do not define them here
 

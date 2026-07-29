@@ -557,11 +557,31 @@ let
   # Groups are re-declared here (guest-group-* ids, same name identifiers) because
   # !KeyOf cannot reference entries in another document; all three files
   # reconcile to the same group objects.
+  # API token for homelab-invite. The key is supplied out of band so both ends
+  # read the same value from sops: AUTHENTIK_API_TOKEN in authentik_env (which
+  # the worker has in its environment, hence !Env) and the authentik/api_token
+  # secret that the CLI reads. Emitted only when the CLI is enabled.
+  inviteTokenEntries = lib.optionals config.modules.authentik.inviteCli [
+    ''
+      - model: authentik_core.token
+        state: present
+        identifiers:
+          identifier: homelab-invite
+        attrs:
+          intent: api
+          user: !Find [authentik_core.user, [username, akadmin]]
+          description: "Used by the homelab-invite CLI"
+          expiring: false
+          key: !Env AUTHENTIK_API_TOKEN
+    ''
+  ];
+
   guestEntries =
     map (mkGroup "guest-group-") invitableGroups
     ++ guestSharedEntries
     ++ map mkEnrollmentFlow invitableGroups
-    ++ googleEntries;
+    ++ googleEntries
+    ++ inviteTokenEntries;
 
   mkDocument = name: entries: ''
     ${header}version: 1
