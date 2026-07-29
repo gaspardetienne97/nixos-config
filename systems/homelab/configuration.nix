@@ -50,6 +50,10 @@
         # Public identifier, not a secret. Its client secret lives in sops as
         # GOOGLE_OAUTH_CLIENT_SECRET inside authentik_env.
         googleClientId = "280271144234-dlg3vov266g70c28o9eu97srqbijs77o.apps.googleusercontent.com";
+        # RSA 4096, 3650 days, generated under System > Certificates. RS256 is
+        # the one algorithm OIDC requires every client to support, and the long
+        # validity avoids authentik's built-in certificate quietly lapsing.
+        signingCertificate = "homelab-oidc-signing";
         # Off: the JellyfinSecurity plugin covers Jellyfin with OIDC plus device
         # pairing for TV clients, so nothing needs LDAP. The outpost stays
         # implemented for whenever something without OIDC support turns up.
