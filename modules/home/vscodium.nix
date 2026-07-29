@@ -17,7 +17,7 @@
 
   config = lib.mkIf config.modules.vscodium.enable {
     home.packages = [ pkgs.vscodium ];
-    programs.vscode = {
+    programs.vscodium = {
       enable = true;
 
       package = pkgs.vscodium;
@@ -35,8 +35,6 @@
             yoavbls.pretty-ts-errors
             wix.vscode-import-cost
             gruntfuggly.todo-tree
-            catppuccin.catppuccin-vsc
-            catppuccin.catppuccin-vsc-icons
             # Web Dev
             # dbaeumer.vscode-eslint
             esbenp.prettier-vscode
@@ -48,10 +46,7 @@
             tamasfe.even-better-toml
             jock.svg
             editorconfig.editorconfig
-            esbenp.prettier-vscode
-            davidanson.vscode-markdownlint
             svelte.svelte-vscode
-            bradlc.vscode-tailwindcss
             bodil.file-browser
             sleistner.vscode-fileutils
             # Git
@@ -129,14 +124,6 @@
           "nix.serverSettings"."nil"."formatting"."command" = [ "${pkgs.alejandra}/bin/alejandra" ];
             */
 
-            # icons
-            "workbench.iconTheme" = "catppuccin-vsc-icons";
-
-            # theme
-
-            "workbench.colorTheme" = "Catppuccin Mocha";
-            # Sapphire as the accent color
-            "catppuccin.accentColor" = "sapphire";
 
             # we try to make semantic highlighting look good
             "editor.semanticHighlighting.enabled" = true;

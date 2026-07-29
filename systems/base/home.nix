@@ -1,24 +1,24 @@
 { config, pkgs, ... }:
 {
 
-  imports =
-    [
-      ../../modules/home/alacritty.nix
-      ../../modules/home/bash.nix
-      ../../modules/home/catppuccin.nix
-      ../../modules/home/eza.nix
-      ../../modules/home/firefox.nix
-      ../../modules/home/git.nix
-      ../../modules/home/helix.nix
-      ../../modules/home/starship.nix
-      ../../modules/home/vscodium.nix
-      ../../modules/home/zellij.nix
-      ../../modules/home/direnv.nix
-      ../../modules/shared/config.nix
-    ];
+  imports = [
+    ../../modules/home/alacritty.nix
+    ../../modules/home/bash.nix
+    ../../modules/home/catppuccin.nix
+    ../../modules/home/eza.nix
+    ../../modules/home/firefox.nix
+    ../../modules/home/git.nix
+    ../../modules/home/helix.nix
+    ../../modules/home/mcp.nix
+    ../../modules/home/starship.nix
+    ../../modules/home/vscodium.nix
+    ../../modules/home/zellij.nix
+    ../../modules/home/direnv.nix
+    ../../modules/shared/config.nix
+  ];
   modules = {
     alacritty.enable = true;
-    bash.enable = true; #zsh.enable = true;
+    bash.enable = true; # zsh.enable = true;
     catppuccin.enable = true;
     eza.enable = true;
     firefox.enable = true;
@@ -28,29 +28,29 @@
     vscodium.enable = true;
     zellij.enable = true;
     direnv.enable = true;
+    mcp.enable = true;
   };
 
-
-
-
   # Common packages that don't need specific configuration
-  home.packages = with pkgs;[
+  home.packages = with pkgs; [
+    age
+    gh
     bat
     bottom
     deadnix
-    sops
-    age
-    nixd
-    neofetch
+    fastfetch
+    jq
+    nerd-fonts.fira-code
     nil
+    nixd
+    nixfmt
     nixpkgs-fmt
-    nixfmt-rfc-style
-    vscode-langservers-extracted
+    prettier
+    sops
+    svelte-language-server
     tailwindcss-language-server
     typescript-language-server
-    svelte-language-server
-    nodePackages_latest.prettier
-    nerd-fonts.fira-code
+    vscode-langservers-extracted
   ];
 
   # Home Manager needs a bit of information about you and the paths it should
@@ -65,6 +65,7 @@
   # want to update the value, then make sure to first check the Home Manager
   # release notes.
   home.stateVersion = "24.05"; # Please read the comment before changing.
+  home.enableNixpkgsReleaseCheck = false; # home-manager master tracks ahead of nixpkgs unstable
 
   fonts.fontconfig.enable = true;
 
@@ -78,4 +79,3 @@
   # Let Home Manager install and manage itself.
   programs.home-manager.enable = true;
 }
-

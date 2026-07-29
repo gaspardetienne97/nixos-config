@@ -14,16 +14,16 @@
 
     programs.git = {
       enable = true;
-      userName = config.defaultConfigurationOptions.fullName;
-      userEmail = config.defaultConfigurationOptions.email;
-   aliases = {
-      ci = "commit";
-      co = "checkout";
-      s = "status";
-    };
-     extraConfig = {
-      push = { autoSetupRemote = true; };
-    };
+      settings = {
+        user.name = config.defaultConfigurationOptions.fullName;
+        user.email = config.defaultConfigurationOptions.email;
+        alias = {
+          ci = "commit";
+          co = "checkout";
+          s = "status";
+        };
+        push.autoSetupRemote = true;
+      };
     };
   };
 }

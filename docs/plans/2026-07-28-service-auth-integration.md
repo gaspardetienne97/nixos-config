@@ -28,12 +28,17 @@ work. Jellyfin is the outlier, and it drags Jellyseerr along with it.
 
 ## Jellyfin
 
+> **Superseded 2026-07-29.** `ZL154/JellyfinSecurity` turned out to be a
+> maintained plugin that does OIDC *and* covers native clients, so Jellyfin
+> uses that instead of LDAP. See "Resolution" at the end of this section; the
+> LDAP analysis below is kept because the outpost is still implemented and is
+> the right answer for anything that genuinely cannot speak OIDC.
+
 `9p4/jellyfin-plugin-sso` was **archived on 2026-05-12** ("tired of working on
 this after all the years"), was self-described alpha, and only ever worked in
-the web UI — native clients (Android TV, iOS, Kodi) could not use it. There is
-no successor plugin.
+the web UI — native clients (Android TV, iOS, Kodi) could not use it.
 
-The only integration that covers native clients is Jellyfin's official
+One integration that covers native clients is Jellyfin's official
 **LDAP-Auth plugin** pointed at an **Authentik LDAP outpost**:
 
 - `authentik-outposts.ldap` is in nixpkgs (2025.12.4).
@@ -57,6 +62,27 @@ Trade-offs to accept:
 - One manual step remains: installing the LDAP-Auth plugin from Jellyfin's
   catalogue. Jellyfin plugins live in `/var/lib/jellyfin/plugins` and are not
   packaged in nixpkgs.
+
+### Resolution: JellyfinSecurity
+
+`ZL154/JellyfinSecurity` is maintained, requires Jellyfin 10.11+ (we run
+10.11.11) and is a better fit than LDAP on every axis that made us consider it:
+
+- **OIDC against Authentik**, so accounts with no password work — which removes
+  the Google-only limitation that LDAP would have imposed.
+- **Native clients are covered** by device pairing (approve the TV once from
+  Setup → Devices Waiting for Approval) or per-device app passwords, rather
+  than by exposing an LDAP bind.
+- MFA is preserved instead of bypassed, and it adds TOTP, passkeys, brute-force
+  banning and an audit log.
+- No extra outpost service to run.
+
+Redirect URI: `https://stream.gaspardetienne.com/TwoFactorAuth/Oidc/Callback/<slug>`,
+where the slug comes from the provider's name inside the plugin — keep it
+called "Authentik" so it matches the generated blueprint.
+
+The LDAP outpost remains implemented behind `modules.authentik.ldapOutpost`,
+now set to `false`.
 
 ## Jellyseerr
 

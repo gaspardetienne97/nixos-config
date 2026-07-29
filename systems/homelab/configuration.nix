@@ -50,9 +50,10 @@
         # Public identifier, not a secret. Its client secret lives in sops as
         # GOOGLE_OAUTH_CLIENT_SECRET inside authentik_env.
         googleClientId = "280271144234-dlg3vov266g70c28o9eu97srqbijs77o.apps.googleusercontent.com";
-        # Needed for Jellyfin, whose SSO plugin is archived; LDAP is the only
-        # path that works on native TV and phone clients.
-        ldapOutpost = true;
+        # Off: the JellyfinSecurity plugin covers Jellyfin with OIDC plus device
+        # pairing for TV clients, so nothing needs LDAP. The outpost stays
+        # implemented for whenever something without OIDC support turns up.
+        ldapOutpost = false;
       };
       syncyomi.enable = true;
       rustdesk = {

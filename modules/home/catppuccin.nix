@@ -15,6 +15,7 @@
   config = lib.mkIf config.modules.catppuccin.enable {
     catppuccin = {
       enable = true;
+      autoEnable = true;
       flavor = "mocha";
       accent = "sky";
     };

@@ -1,10 +1,9 @@
-# Tailscale VPN Module
-# Enables secure mesh networking between devices
-# Provides:
-# - Zero-config VPN functionality
-# - Secure access to services across devices
-# - NAT traversal capabilities
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
   options.modules.tailscale = {
@@ -12,7 +11,16 @@
   };
 
   config = lib.mkIf config.modules.tailscale.enable {
-    # Enable Tailscale
-    services.tailscale.enable = true;
+    services.tailscale = {
+      enable = true;
+      useRoutingFeatures = "server";
+    };
+
+    environment.systemPackages = [ pkgs.tailscale ];
+
+    networking.firewall = {
+      trustedInterfaces = [ "tailscale0" ];
+      allowedUDPPorts = [ config.services.tailscale.port ];
+    };
   };
 }

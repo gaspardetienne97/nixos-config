@@ -1,31 +1,79 @@
-{ pkgs, config, ... }:
+{
+  pkgs,
+  config,
+  claude-code-nix,
+  claude-desktop,
+  codex-cli-nix,
+  handy,
+  nix-vite-plus,
+  ...
+}:
 let
   basePackages = (import ../base/home.nix { inherit config pkgs; }).home.packages;
+  emdashIcon = pkgs.fetchurl {
+    url = "https://raw.githubusercontent.com/generalaction/emdash/d137d9c768e766d8cc2804e7d896b03e20ac7e40/src/assets/images/emdash/app-icon-beta.png";
+    hash = "sha256-bb3sb/xHGkQZJVpMrZvId/xoaCfUMNUlrdeioxhIBNw=";
+  };
 in
 {
   imports = [
     ../base/home.nix
   ];
-  modules = /*  baseModules // */ {
-    # alacritty.enable = true;
+  modules = # baseModules //
+    {
+      # alacritty.enable = true;
+    };
+
+  xdg.dataFile."icons/hicolor/256x256/apps/emdash.png".source = emdashIcon;
+
+  xdg.desktopEntries.emdash = {
+    name = "Emdash";
+    exec = "/etc/profiles/per-user/${config.home.username}/bin/emdash";
+    icon = "emdash";
+    comment = "Run coding agents in parallel";
+    categories = [ "Development" ];
+    terminal = false;
   };
 
-  home.packages = basePackages ++ (with pkgs; [
-    code-cursor
-    ipmicfg
-    syncyomi
-    vscode-langservers-extracted
-    tailwindcss-language-server
-    typescript-language-server
-    svelte-language-server
-    nodePackages_latest.prettier
-    gimp
-    lmms
-    onlyoffice-desktopeditors
-    ardour
-    musescore
-    freecad-wayland
-    immich-go
-  ]);
+  # Ensure icon themes are properly linked for GNOME to find them
+  gtk.iconTheme.name = "Adwaita";
 
+  # Force icon cache rebuild
+  xdg.dataFile."icons/.keep".text = "";
+
+  # OAuth sign-in opens https:// in the default browser and returns via codex://
+  xdg.mimeApps.enable = true;
+  xdg.mimeApps.defaultApplications = {
+    "x-scheme-handler/codex" = "codex.desktop";
+    "x-scheme-handler/codex-browser-sidebar" = "codex.desktop";
+  };
+
+  home.packages =
+    basePackages
+    ++ (with pkgs; [
+      ardour
+      claude-code-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
+      claude-desktop.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop-with-fhs
+      codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
+      pkgs.codex-desktop-with-computer-use
+      code-cursor
+      emdash
+      freecad-wayland
+      gimp
+      handy.packages.${pkgs.stdenv.hostPlatform.system}.handy
+      immich-go
+      ipmicfg
+      lmms
+      mixxx
+      musescore
+      prettier
+      onlyoffice-desktopeditors
+      svelte-language-server
+      syncyomi
+      tailwindcss-language-server
+      typescript-language-server
+      vscode-langservers-extracted
+      zed-editor
+      nix-vite-plus.packages.${pkgs.stdenv.hostPlatform.system}.vp
+    ]);
 }

@@ -16,7 +16,7 @@
   config = lib.mkIf config.modules.nextcloud.enable {
     services.nextcloud = {
       enable = true;
-      package = pkgs.nextcloud30;
+      package = pkgs.nextcloud31;
       hostName = "gaspardetienne.com";
       autoUpdateApps.startAt = "05:00:00";
       datadir = "/vault/datastorage/nextcloud-data";
@@ -94,12 +94,23 @@
     users.users.nginx.group = "nginx";
     users.groups.nginx = { };
 
-    services.phpfpm.pools.nextcloud.settings = {
-      "listen.owner" = config.services.caddy.user;
-      "listen.group" = config.services.caddy.group;
-    };
-    users.users.caddy.extraGroups = [ config.users.users.nextcloud.name ];
+    services.phpfpm.pools.nextcloud.settings = lib.mkMerge [
+      {
+        # Default settings
+      }
+      (lib.mkIf config.modules.caddy.enable {
+        "listen.owner" = config.services.caddy.user;
+        "listen.group" = config.services.caddy.group;
+      })
+    ];
+    
+    # Configure user groups
     users.users.gaspard.extraGroups = [ config.users.users.nextcloud.name ];
+    
+    # Only configure caddy user if caddy is enabled
+    users.users.caddy = lib.mkIf config.modules.caddy.enable {
+      extraGroups = [ config.users.users.nextcloud.name ];
+    };
 
     # ensure that postgres is running *before* running the setup
     systemd.services."nextcloud-setup" = {

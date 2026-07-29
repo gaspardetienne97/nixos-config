@@ -43,7 +43,11 @@ let
     };
     jellyfin = {
       appName = "Jellyfin";
-      redirectUris = [ "${url services.jellyfin}/sso/OID/redirect/Authentik" ];
+      # JellyfinSecurity plugin; the last path segment is the slug of the
+      # provider as named inside the plugin, so keep that provider called
+      # "Authentik". The old 9p4 SSO plugin used /sso/OID/redirect/Authentik
+      # and is archived — see docs/plans/2026-07-28-service-auth-integration.md.
+      redirectUris = [ "${url services.jellyfin}/TwoFactorAuth/Oidc/Callback/authentik" ];
     };
   };
   knownOidcKeys = lib.attrNames oidcProviders;
