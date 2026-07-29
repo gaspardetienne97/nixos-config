@@ -574,13 +574,28 @@ let
   # secret that the CLI reads. Emitted only when the CLI is enabled.
   inviteTokenEntries = lib.optionals config.modules.authentik.inviteCli [
     ''
+      # The token belongs to a service account of its own rather than to a human
+      # login: an earlier version pointed at akadmin, and deleting that account
+      # broke every subsequent apply of this blueprint.
+      - model: authentik_core.user
+        state: present
+        id: "user-invite"
+        identifiers:
+          username: homelab-invite
+        attrs:
+          name: "homelab-invite service account"
+          type: internal_service_account
+          path: users/service-accounts
+          groups:
+            - !Find [authentik_core.group, [name, "authentik Admins"]]
+
       - model: authentik_core.token
         state: present
         identifiers:
           identifier: homelab-invite
         attrs:
           intent: api
-          user: !Find [authentik_core.user, [username, akadmin]]
+          user: !KeyOf "user-invite"
           description: "Used by the homelab-invite CLI"
           expiring: false
           key: !Env AUTHENTIK_API_TOKEN
