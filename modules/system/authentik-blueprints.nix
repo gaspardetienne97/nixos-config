@@ -584,7 +584,10 @@ let
           username: homelab-invite
         attrs:
           name: "homelab-invite service account"
-          type: internal_service_account
+          # service_account, not internal_service_account: the latter is
+          # reserved for accounts authentik creates itself, such as outposts,
+          # and the API rejects it.
+          type: service_account
           path: users/service-accounts
           groups:
             - !Find [authentik_core.group, [name, "authentik Admins"]]
