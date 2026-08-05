@@ -41,6 +41,15 @@ let
         "app.immich:/"
       ];
     };
+    headscale = {
+      appName = "Headscale";
+      redirectUris = [ "${url services.headscale}/oidc/callback" ];
+      # headscale reads these from its config file, so they cannot be whatever
+      # authentik happens to generate; the secret comes from the same sops
+      # value both sides see.
+      clientId = "headscale";
+      clientSecretEnv = "HEADSCALE_OIDC_SECRET";
+    };
     jellyfin = {
       appName = "Jellyfin";
       # JellyfinSecurity plugin; the last path segment is the slug of the
@@ -290,7 +299,7 @@ let
   '';
 
   mkOauth2Provider =
-    name: redirectUris:
+    name: p:
     ''
       - model: authentik_providers_oauth2.oauth2provider
         # state: present, not created: the importer applies partial updates to
@@ -314,6 +323,12 @@ let
           signing_key: !Find [authentik_crypto.certificatekeypair, [name, "${config.modules.authentik.signingCertificate}"]]
           sub_mode: hashed_user_id
           include_claims_in_id_token: true
+          # Most integrations keep whatever credentials authentik generated, so
+          # the blueprint stays silent about them and partial updates leave them
+          # alone. headscale needs both ends to agree up front, so it pins them.
+          # Kept to one line each: a multi-line interpolation loses its column.
+          ${lib.optionalString (p ? clientId) "client_id: \"${p.clientId}\""}
+          ${lib.optionalString (p ? clientId) "client_secret: !Env ${p.clientSecretEnv}"}
           property_mappings:
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-email"]]
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-openid"]]
@@ -323,7 +338,7 @@ let
           # appended below this template, so nothing may follow the splice.
           redirect_uris:
     ''
-    + lib.concatMapStrings (u: "      - matching_mode: strict\n        url: \"${u}\"\n") redirectUris;
+    + lib.concatMapStrings (u: "      - matching_mode: strict\n        url: \"${u}\"\n") p.redirectUris;
 
   mkOidcApp = key: appName: ''
     - model: authentik_core.application
@@ -341,7 +356,7 @@ let
 
   oidcEntries =
     [ scopeMappingEntry ]
-    ++ lib.mapAttrsToList (key: p: mkOauth2Provider key p.redirectUris) oidcProviders
+    ++ lib.mapAttrsToList mkOauth2Provider oidcProviders
     ++ lib.mapAttrsToList (key: p: mkOidcApp key p.appName) oidcProviders
     ++ map (mkGroup "oidc-group-") oidcGroups
     ++ lib.concatMap (

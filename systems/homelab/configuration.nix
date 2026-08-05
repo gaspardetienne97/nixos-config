@@ -34,6 +34,7 @@
     ../../modules/system/rustdesk.nix
     ../../modules/system/tailscale.nix
     ../../modules/system/minecraft.nix
+    ../../modules/system/headscale.nix
     ./hardware-configuration.nix
   ];
 
@@ -70,6 +71,9 @@
         };
       };
       tailscale.enable = true;
+      # Self-hosted coordination server: no user limit, and friends enrol with
+      # the Authentik account homelab-invite already gave them.
+      headscale.enable = true;
       minecraft = {
         enable = true;
         motd = "Gaspard's server";
