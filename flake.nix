@@ -45,12 +45,7 @@
     flake-utils = {
       url = "github:numtide/flake-utils";
     };
-    # Claude Code (nixpkgs build is currently broken, use dedicated flake)
-    claude-code-nix = {
-      url = "github:sadjow/claude-code-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-    # OpenAI Codex CLI (same maintainer as claude-code-nix, hourly updates)
+    # OpenAI Codex CLI (hourly updates)
     codex-cli-nix = {
       url = "github:sadjow/codex-cli-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -63,10 +58,12 @@
       url = "github:ToxicPine/codex-nixos";
       flake = false;
     };
-    # Claude Desktop
+    # Claude Desktop. Repackages the first-party Linux .deb Anthropic began
+    # shipping on 2026-06-30; the previous flake (k3d3) predated that and
+    # worked by patching the Windows build.
     claude-desktop = {
-      url = "github:k3d3/claude-desktop-linux-flake";
-      inputs.flake-utils.follows = "flake-utils";
+      url = "github:aaddrick/claude-desktop-debian";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
     # Handy - Offline voice transcription
     # Pinned to working commit due to tauri-runtime dependency issue
@@ -116,7 +113,6 @@
       authentik-nix,
       nix-vscode-extensions,
       personal-website,
-      claude-code-nix,
       claude-desktop,
       handy,
       ...

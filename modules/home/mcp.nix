@@ -1,7 +1,7 @@
 # Centralized MCP server configuration via mcp-servers-nix
 # Manages MCP servers for Claude Code and Claude Desktop declaratively.
 # Add new servers here rather than editing ~/.claude.json manually.
-{ config, lib, pkgs, claude-code-nix, nix-agent, ... }:
+{ config, lib, pkgs, nix-agent, ... }:
 {
   options.modules.mcp = {
     enable = lib.mkEnableOption "MCP server configuration";
@@ -91,10 +91,8 @@
 
     # Write mcpServers into Claude Code's config
     # (home-manager only supports claude-code for MCP integration, not claude-desktop)
-    # Override package: pkgs.claude-code in nixpkgs has a broken npm tarball; use claude-code-nix flake instead
     programs.claude-code = {
       enable = true;
-      package = claude-code-nix.packages.${pkgs.stdenv.hostPlatform.system}.default;
       enableMcpIntegration = true;
     };
   };

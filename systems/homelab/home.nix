@@ -1,7 +1,6 @@
 {
   pkgs,
   config,
-  claude-code-nix,
   claude-desktop,
   codex-cli-nix,
   handy,
@@ -52,8 +51,9 @@ in
     basePackages
     ++ (with pkgs; [
       ardour
-      claude-code-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
-      claude-desktop.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop-with-fhs
+      claude-code
+      # -fhs variant so MCP servers can run inside it (see modules/home/mcp.nix)
+      claude-desktop.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop-fhs
       codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
       pkgs.codex-desktop-with-computer-use
       code-cursor
