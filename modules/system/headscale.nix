@@ -94,7 +94,10 @@ in
         # client id and secret are fixed by the blueprint rather than generated,
         # so both ends read the same value from sops.
         oidc = {
-          issuer = "https://${authentikDomain}/application/o/headscale/";
+          # Slug convention matches authentik-blueprints.nix: <service>-oidc.
+          # Without the suffix this 404s and headscale exits at startup with
+          # "creating OIDC provider from issuer config: 404 Not Found".
+          issuer = "https://${authentikDomain}/application/o/headscale-oidc/";
           client_id = "headscale";
           client_secret_path = config.sops.secrets."headscale/oidc_client_secret".path;
           scope = [

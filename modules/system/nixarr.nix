@@ -2,21 +2,153 @@
   pkgs,
   lib,
   nixarr,
-  nixarrSrcPatched,
   config,
   ...
 }:
+let
+  cfg = config.modules.nixarr;
+  qbittorrentHost = if cfg.vpnEnable then "192.168.15.1" else "127.0.0.1";
+  qbittorrentPort = config.nixarr.qbittorrent.qui.internalPort;
+  mediaManagement = {
+    copyUsingHardlinks = true;
+    setPermissionsLinux = true;
+    chmodFolder = "775";
+    chownGroup = "media";
+  };
+  syncConfig = pkgs.writeText "arr-extra-settings.json" (
+    builtins.toJSON {
+      urls = {
+        sonarr = "http://127.0.0.1:${toString config.nixarr.sonarr.port}/api/v3";
+        radarr = "http://127.0.0.1:${toString config.nixarr.radarr.port}/api/v3";
+        lidarr = "http://127.0.0.1:${toString config.nixarr.lidarr.port}/api/v1";
+        prowlarr = "http://127.0.0.1:${toString config.nixarr.prowlarr.port}/api/v1";
+        seerr = "http://127.0.0.1:${toString config.nixarr.seerr.port}/api/v1";
+      };
+      libraries = {
+        sonarr = {
+          inherit mediaManagement;
+          rootFolder.path = "${cfg.mediaDir}/shows";
+        };
+        radarr = {
+          inherit mediaManagement;
+          rootFolder.path = "${cfg.mediaDir}/movies";
+        };
+        lidarr = {
+          inherit mediaManagement;
+          rootFolder = {
+            path = "${cfg.mediaDir}/music";
+            name = "Music";
+            qualityProfile = "Any";
+            metadataProfile = "Standard";
+            defaultMonitorOption = "all";
+            defaultNewItemMonitorOption = "all";
+          };
+          # nixarr has downloadClients options for Sonarr/Radarr, but not Lidarr.
+          downloadClient = {
+            name = "qBittorrent";
+            implementation = "QBittorrent";
+            enable = true;
+            fields = {
+              host = qbittorrentHost;
+              port = qbittorrentPort;
+              useSsl = false;
+              musicCategory = "lidarr";
+            };
+          };
+        };
+      };
+      qbittorrent = {
+        url = "http://${qbittorrentHost}:${toString qbittorrentPort}/api/v2";
+        # Preserve the existing paths: changing a category path moves its torrents.
+        categories = {
+          tv-sonarr.savePath = "";
+          radarr.savePath = "";
+          lidarr.savePath = "${cfg.dataDir}/qbittorrent/lidarr";
+        };
+      };
+      prowlarrProxy = {
+        name = "FlareSolverr";
+        implementation = "FlareSolverr";
+        tag = "flaresolverr";
+        fields = {
+          host = "http://localhost:${toString config.services.flaresolverr.port}/";
+          requestTimeout = 60;
+        };
+      };
+      seerr = {
+        sonarr = {
+          name = "Sonarr";
+          hostname = "127.0.0.1";
+          port = config.nixarr.sonarr.port;
+          profile = "WEB-1080p";
+          activeDirectory = "${cfg.mediaDir}/shows";
+          animeProfile = "HD - 720p/1080p";
+          activeAnimeDirectory = "${cfg.mediaDir}/shows";
+          animeSeriesType = "anime";
+          enableSeasonFolders = true;
+          is4k = false;
+          isDefault = true;
+          syncEnabled = true;
+          preventSearch = false;
+          tagRequests = true;
+          useSsl = false;
+          baseUrl = "";
+        };
+        radarr = {
+          name = "Radarr";
+          hostname = "127.0.0.1";
+          port = config.nixarr.radarr.port;
+          profile = "HD Bluray + WEB";
+          activeDirectory = "${cfg.mediaDir}/movies";
+          minimumAvailability = "released";
+          is4k = false;
+          isDefault = true;
+          syncEnabled = true;
+          preventSearch = false;
+          tagRequests = true;
+          useSsl = false;
+          baseUrl = "";
+        };
+      };
+    }
+  );
+  syncService = phase: apps: {
+    description = "Configure media stack (${phase}) through local APIs";
+    wantedBy = [ "multi-user.target" ];
+    requires = map (app: "${app}-api.service") apps;
+    after = map (app: "${app}-api.service") apps;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      DynamicUser = true;
+      LoadCredential = map (app: "${app}.api-key:${cfg.stateDir}/secrets/${app}.api-key") apps;
+      ExecStart = "${pkgs.python3}/bin/python3 ${./arr-sync.py} --config ${syncConfig} --credentials %d --phase ${phase}";
+      TimeoutStartSec = "5min";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      RestrictAddressFamilies = [
+        "AF_INET"
+        "AF_INET6"
+      ];
+    };
+  };
+in
 {
   imports = [
-    # nixarrSrcPatched is the nixarr source with jellyfin 10.11.11 hash added
-    # (patched at flake-eval time to avoid pkgs-in-imports infinite recursion)
-    "${nixarrSrcPatched}/nixarr"
-    # vpnconfinement — second element of the original nixarr module's imports
-    (builtins.elemAt nixarr.nixosModules.default.imports 1)
+    nixarr.nixosModules.default
+    ./nixarr-sync-fixes.nix
   ];
 
   options.modules.nixarr = {
     enable = lib.mkEnableOption "NixArr media management suite";
+
+    shelfmarkHardcoverApiKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Runtime file containing the Hardcover API token (for example a sops secret path). Null preserves the token saved in Shelfmark's UI.";
+    };
 
     # Trash-guides compliant structure: all under one root for hardlinks to work
     # https://trash-guides.info/File-and-Folder-Structure/
@@ -28,7 +160,7 @@
 
     mediaDir = lib.mkOption {
       type = lib.types.str;
-      default = "/data/media";
+      default = "${config.modules.nixarr.dataDir}/library";
       description = "Final media library directory (Jellyfin reads from here)";
     };
 
@@ -46,12 +178,39 @@
   };
 
   config = lib.mkIf config.modules.nixarr.enable {
+    sops.secrets."hardcover/api_key" = lib.mkIf config.nixarr.shelfmark.enable {
+      mode = "0400";
+      restartUnits = [ "shelfmark.service" ];
+    };
+    modules.nixarr.shelfmarkHardcoverApiKeyFile = lib.mkIf config.nixarr.shelfmark.enable (
+      lib.mkDefault config.sops.secrets."hardcover/api_key".path
+    );
+
+    assertions = [
+      {
+        assertion = cfg.mediaDir == "${cfg.dataDir}/library";
+        message = "nixarr library paths must match its managed dataDir/library layout";
+      }
+    ];
 
     # Register enabled nixarr sub-services in the homelab service registry.
     # Each entry is guarded by its own nixarr enable flag so disabling a
     # sub-service removes its registration. Readarr is not registered
     # (removed from the nixarr dev branch, no enable flag exists).
     homelab.services = {
+      shelfmark = lib.mkIf config.nixarr.shelfmark.enable {
+        displayName = "Shelfmark";
+        subdomain = "shelfmark";
+        port = config.nixarr.shelfmark.port;
+        auth = "forward";
+        groups = [ "homelab-admin" ];
+        websockets = true;
+        icon = "shelfmark.png";
+        homepage = {
+          category = "Media Management";
+          description = "Book and audiobook search and downloads";
+        };
+      };
       jellyfin = lib.mkIf config.nixarr.jellyfin.enable {
         displayName = "Jellyfin";
         subdomain = "stream";
@@ -81,7 +240,7 @@
         };
       };
 
-      jellyseerr = lib.mkIf config.nixarr.jellyseerr.enable {
+      jellyseerr = lib.mkIf config.nixarr.seerr.enable {
         displayName = "Jellyseerr";
         subdomain = "requests";
         port = 5055;
@@ -90,7 +249,7 @@
           "homelab-admin"
           "family"
         ];
-        icon = "jellyseerr.png";
+        icon = "seerr.png";
         homepage = {
           category = "Media & Entertainment";
           description = "Media request management";
@@ -250,6 +409,8 @@
 
       # Media server - Jellyfin
       jellyfin.enable = true;
+      audiobookshelf.enable = false; # Grimmory serves ebooks and audiobooks.
+      shelfmark.enable = true;
 
       # Download client - qBittorrent (routes through VPN)
       # First-time setup: open :5252 in browser; point qui to http://192.168.15.1:8085 (VPN) or http://127.0.0.1:8085
@@ -361,9 +522,10 @@
             name = "qBittorrent";
             implementation = "QBittorrent";
             fields = {
-              host = if config.modules.nixarr.vpnEnable then "192.168.15.1" else "localhost";
-              port = 8085; # qBittorrent internal API port (qui proxies webuiPort → 8085)
+              host = qbittorrentHost;
+              port = qbittorrentPort;
               useSsl = false;
+              tvCategory = "tv-sonarr"; # Preserve the category used by existing downloads.
             };
           }
         ];
@@ -377,9 +539,10 @@
             name = "qBittorrent";
             implementation = "QBittorrent";
             fields = {
-              host = if config.modules.nixarr.vpnEnable then "192.168.15.1" else "localhost";
-              port = 8085; # qBittorrent internal API port
+              host = qbittorrentHost;
+              port = qbittorrentPort;
               useSsl = false;
+              movieCategory = "radarr";
             };
           }
         ];
@@ -406,17 +569,20 @@
         };
       };
 
-      # Book management - Readarr removed from nixarr dev branch
+      # Readarr is gone from nixarr; Shelfmark handles book acquisition.
 
-      # Media request management - Jellyseerr
-      jellyseerr.enable = true;
+      # Media request management - Jellyseerr, renamed to Seerr upstream.
+      # The homelab.services key above stays `jellyseerr`: it feeds the Caddy
+      # subdomain, Authentik provider and homepage widget type, none of which
+      # renamed.
+      seerr.enable = true;
 
       # Prometheus exporters for all services
       exporters.enable = true;
 
       # Quality management - Recyclarr (trash-guides defaults)
       # API keys are injected automatically via SONARR_API_KEY / RADARR_API_KEY env vars.
-      # assign_scores_to profile names must match profiles you've created in Radarr/Sonarr.
+      # Recyclarr creates and maintains the profiles used by Seerr.
       recyclarr = {
         enable = true;
         schedule = "daily";
@@ -426,6 +592,26 @@
               base_url = "http://localhost:8989";
               api_key = "!env_var SONARR_API_KEY";
               quality_definition.type = "series";
+              quality_profiles = [
+                {
+                  name = "WEB-1080p";
+                  min_format_score = 0;
+                  upgrade = {
+                    allowed = true;
+                    until_quality = "WEB 1080p";
+                    until_score = 10000;
+                  };
+                  qualities = [
+                    {
+                      name = "WEB 1080p";
+                      qualities = [
+                        "WEBDL-1080p"
+                        "WEBRip-1080p"
+                      ];
+                    }
+                  ];
+                }
+              ];
               delete_old_custom_formats = true;
               custom_formats = [
                 # Block bad releases (apply to all profiles by assigning large negative scores)
@@ -436,7 +622,10 @@
                     "9b64dff695c2115facf1b6ea59c9bd07" # x265 (no HDR/DV)
                   ];
                   assign_scores_to = [
-                    { name = "WEB-1080p"; score = -10000; }
+                    {
+                      name = "WEB-1080p";
+                      score = -10000;
+                    }
                   ];
                 }
                 # WEB release tiers
@@ -472,18 +661,61 @@
               base_url = "http://localhost:7878";
               api_key = "!env_var RADARR_API_KEY";
               quality_definition.type = "movie";
+              quality_profiles =
+                map
+                  (profile: {
+                    inherit (profile) name;
+                    min_format_score = 0;
+                    upgrade = {
+                      allowed = true;
+                      until_quality = profile.quality;
+                      until_score = 10000;
+                    };
+                    qualities = [
+                      {
+                        name = profile.quality;
+                        qualities = profile.qualities;
+                      }
+                    ];
+                  })
+                  [
+                    {
+                      name = "HD Bluray + WEB";
+                      quality = "HD 1080p";
+                      qualities = [
+                        "Bluray-1080p"
+                        "WEBDL-1080p"
+                        "WEBRip-1080p"
+                      ];
+                    }
+                    {
+                      name = "UHD Bluray + WEB";
+                      quality = "UHD 2160p";
+                      qualities = [
+                        "Bluray-2160p"
+                        "WEBDL-2160p"
+                        "WEBRip-2160p"
+                      ];
+                    }
+                  ];
               delete_old_custom_formats = true;
               custom_formats = [
                 # Block bad releases
                 {
                   trash_ids = [
-                    "85c61753df5da1fb2aab6f2a47426b09" # BR-DISK
-                    "9c11cd3f07101cdba90a2d81cf0e56b4" # LQ
-                    "e2315f990da2e2cbfc9fa5b7a6fcfe48" # x265 (HD)
+                    "ed38b889b31be83fda192888e2286d83" # BR-DISK
+                    "90a6f9a284dff5103f6346090e6280c8" # LQ
+                    "dc98083864ea246d05a42df0d05f81cc" # x265 (HD)
                   ];
                   assign_scores_to = [
-                    { name = "HD Bluray + WEB"; score = -10000; }
-                    { name = "UHD Bluray + WEB"; score = -10000; }
+                    {
+                      name = "HD Bluray + WEB";
+                      score = -10000;
+                    }
+                    {
+                      name = "UHD Bluray + WEB";
+                      score = -10000;
+                    }
                   ];
                 }
                 # WEB release tiers
@@ -558,10 +790,117 @@
       bazarr.extraGroups = [ "media" ];
       prowlarr.extraGroups = [ "media" ];
       qbittorrent.extraGroups = [ "media" ];
+      shelfmark.extraGroups = lib.mkIf config.nixarr.shelfmark.enable [ "media" ];
+    };
+
+    services.shelfmark.environment = lib.mkIf config.nixarr.shelfmark.enable {
+      SEARCH_MODE = "universal";
+      HARDCOVER_ENABLED = "true";
+      METADATA_PROVIDER = "hardcover";
+      METADATA_PROVIDER_AUDIOBOOK = "hardcover";
+      METADATA_PROVIDER_COMBINED = "hardcover";
+      PROWLARR_ENABLED = "true";
+      PROWLARR_URL = "http://127.0.0.1:${toString config.nixarr.prowlarr.port}";
+      DEFAULT_RELEASE_SOURCE = "prowlarr";
+      DEFAULT_RELEASE_SOURCE_AUDIOBOOK = "prowlarr";
+      PROWLARR_TORRENT_CLIENT = "qbittorrent";
+      QBITTORRENT_URL = "http://${qbittorrentHost}:${toString qbittorrentPort}";
+      QBITTORRENT_CATEGORY = "shelfmark";
+      QBITTORRENT_CATEGORY_AUDIOBOOK = "shelfmark";
+      QBITTORRENT_DOWNLOAD_DIR = "${cfg.dataDir}/qbittorrent/shelfmark";
+      INGEST_DIR = lib.mkDefault "${cfg.mediaDir}/books";
+      DESTINATION_AUDIOBOOK = lib.mkDefault "${cfg.mediaDir}/books";
+      FILE_ORGANIZATION_AUDIOBOOK = "organize";
+      SESSION_COOKIE_SECURE = "true";
     };
 
     # Service dependencies and ordering
     systemd.services = {
+      shelfmark = lib.mkIf config.nixarr.shelfmark.enable {
+        requires = [ "prowlarr-api.service" ];
+        after = [
+          "prowlarr-api.service"
+          "qbittorrent.service"
+        ];
+        serviceConfig = {
+          LoadCredential = [
+            "prowlarr.api-key:${cfg.stateDir}/secrets/prowlarr.api-key"
+          ]
+          ++ lib.optional (
+            cfg.shelfmarkHardcoverApiKeyFile != null
+          ) "hardcover.api-key:${cfg.shelfmarkHardcoverApiKeyFile}";
+          ExecStart = lib.mkForce (
+            pkgs.writeShellScript "shelfmark-start" ''
+              set -eu
+              PROWLARR_API_KEY="$(cat "$CREDENTIALS_DIRECTORY/prowlarr.api-key")"
+              export PROWLARR_API_KEY
+              ${lib.optionalString (cfg.shelfmarkHardcoverApiKeyFile != null) ''
+                HARDCOVER_API_KEY="$(cat "$CREDENTIALS_DIRECTORY/hardcover.api-key")"
+                export HARDCOVER_API_KEY
+              ''}
+              exec ${lib.getExe config.services.shelfmark.package} -b ${config.services.shelfmark.environment.FLASK_HOST}:${config.services.shelfmark.environment.FLASK_PORT}
+            ''
+          );
+        };
+      };
+      arr-library-sync =
+        lib.recursiveUpdate
+          (syncService "core" [
+            "sonarr"
+            "radarr"
+            "lidarr"
+            "prowlarr"
+          ])
+          {
+            requires =
+              (map (app: "${app}-api.service") [
+                "sonarr"
+                "radarr"
+                "lidarr"
+                "prowlarr"
+              ])
+              ++ [
+                "qbittorrent.service"
+                "flaresolverr.service"
+              ];
+            after =
+              (map (app: "${app}-api.service") [
+                "sonarr"
+                "radarr"
+                "lidarr"
+                "prowlarr"
+              ])
+              ++ [
+                "qbittorrent.service"
+                "flaresolverr.service"
+                "sonarr-sync-config.service"
+                "radarr-sync-config.service"
+              ];
+            before = [ "prowlarr-sync-config.service" ];
+          };
+      arr-seerr-sync =
+        lib.recursiveUpdate
+          (syncService "seerr" [
+            "sonarr"
+            "radarr"
+            "seerr"
+          ])
+          {
+            requires = [
+              "sonarr-api.service"
+              "radarr-api.service"
+              "seerr-api.service"
+              "recyclarr.service"
+              "arr-library-sync.service"
+            ];
+            after = [
+              "sonarr-api.service"
+              "radarr-api.service"
+              "seerr-api.service"
+              "recyclarr.service"
+              "arr-library-sync.service"
+            ];
+          };
       # Ensure media directories exist before services start
       sonarr.after = [ "systemd-tmpfiles-setup.service" ];
       radarr.after = [ "systemd-tmpfiles-setup.service" ];
@@ -569,7 +908,10 @@
       bazarr.after = [ "systemd-tmpfiles-setup.service" ];
       jellyfin.after = [ "systemd-tmpfiles-setup.service" ];
       # qbittorrent's sandbox binds /run/nscd; order after nscd so the mount source exists
-      qbittorrent.after = [ "systemd-tmpfiles-setup.service" "nscd.service" ];
+      qbittorrent.after = [
+        "systemd-tmpfiles-setup.service"
+        "nscd.service"
+      ];
 
       # Set proper umask for file permissions
       jellyfin.serviceConfig.UMask = lib.mkForce "0002";

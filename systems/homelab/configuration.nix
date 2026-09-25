@@ -9,6 +9,7 @@
   codex-nixos,
   codex-nixos-src,
   nix-minecraft,
+  nix-agent,
   ...
 }:
 
@@ -27,6 +28,8 @@
     ../../modules/system/authentik.nix
     ../../modules/system/nextcloud.nix
     ../../modules/system/nixarr.nix
+    ../../modules/system/grimmory.nix
+    ../../modules/system/navidrome.nix
     ../../modules/system/immich.nix
     ../../modules/system/personal-website.nix
     ../../modules/system/homepage.nix
@@ -84,6 +87,9 @@
       #nextcloud.enable = true;
       homepage.enable = true;
       nixarr.enable = true;
+      grimmory.enable = true;
+      grimmory.settingsSync.enable = true;
+      navidrome.enable = true;
       immich.enable = true;
       website.enable = true;
       # qbittorrent.enable = true;
@@ -196,7 +202,17 @@
   # nix-agent MCP server: installs the `nix-agent` binary system-wide.
   # Source audited 2026-07-26 (see flake input comment). Registered as an MCP
   # server declaratively in modules/home/mcp.nix.
-  programs.nix-agent.enable = true;
+  programs.nix-agent = {
+    enable = true;
+    # Avoid the upstream default's deprecated pkgs.system lookup.
+    package = nix-agent.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  };
+
+  # Keep system theme integrations opt-in; Home Manager enables user themes.
+  catppuccin = {
+    enable = true;
+    autoEnable = false;
+  };
 
   # Passwordless sudo for exactly the three nixos-rebuild forms nix-agent
   # shells out to, scoped to gaspard. Lets its switch/dry-activate/rollback
@@ -290,6 +306,16 @@
     "nix-command"
     "flakes"
   ];
+
+  # 6-core box. The stock defaults (max-jobs = auto = 6, cores = 0 = all) let 6
+  # concurrent jobs each spawn 6 compile threads — 36 runnable threads on 6
+  # cores. That oversubscription hurts this config's workload in particular,
+  # which is a few very large Rust builds (rustdesk, authentik-rust, sudo-mcp)
+  # rather than many small derivations. Keep max-jobs * cores == nproc.
+  nix.settings = {
+    max-jobs = 3;
+    cores = 2;
+  };
 
   # Limit the number of generations to keep
   boot.loader.systemd-boot.configurationLimit = 5;

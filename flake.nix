@@ -3,6 +3,19 @@
   inputs = {
     nixpkgs.url = "nixpkgs/nixos-unstable";
 
+    # Temporary: https://github.com/stablyai/orca/pull/20129
+    # After merge, change the URL to github:stablyai/orca and update this input.
+    orca = {
+      url = "github:stablyai/orca/a2650725f8d4acff5dcc5c1fba118f20dce3c51f";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Agent skill content; revision and hash are pinned in flake.lock.
+    cloudflare-skills = {
+      url = "github:cloudflare/skills";
+      flake = false;
+    };
+
     catppuccin.url = "github:catppuccin/nix";
     # used for macOS configuration
     darwin = {
@@ -21,9 +34,11 @@
     };
     # Used for caddy plugins
     nixpkgs-caddy.url = "github:jpds/nixpkgs/caddy-external-plugins";
-    # Used to manage arr suite (dev branch for settings-sync declarative config)
+    # Used to manage arr suite. Tracked `dev` until 2026-09-22 for the
+    # settings-sync declarative config; that has since landed on main, which is
+    # the only branch still moving (dev's last commit is from 2026-04-29).
     nixarr = {
-      url = "github:rasmus-kirk/nixarr/dev";
+      url = "github:rasmus-kirk/nixarr";
     };
     # Used to manage authentik identity provider
     authentik-nix = {
@@ -45,11 +60,10 @@
     flake-utils = {
       url = "github:numtide/flake-utils";
     };
-    # OpenAI Codex CLI (hourly updates)
-    codex-cli-nix = {
-      url = "github:sadjow/codex-cli-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    # OpenAI Codex CLI now comes from nixpkgs via home-manager's programs.codex
+    # module (see modules/home/mcp.nix); the codex-cli-nix flake was dropped
+    # 2026-09-22. Note the Codex *Desktop* app is still not in nixpkgs, and the
+    # nixpkgs `chatgpt` desktop package is aarch64-darwin only.
     # OpenAI Codex Desktop app (auto-fetches + patches official app for Linux)
     codex-nixos = {
       url = "github:ToxicPine/codex-nixos";
@@ -120,33 +134,12 @@
     let
       lib = nixpkgs.lib;
       system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; };
-
-      # nixarr's dev branch lags current nixpkgs in two ways. Patch the source at
-      # flake-eval time so modules/system/nixarr.nix can import it directly without
-      # hitting the pkgs-in-imports infinite-recursion trap.
-      # Drop each sed once upstream nixarr fixes it.
-      nixarrSrcPatched = pkgs.runCommand "nixarr-patched" { } ''
-        cp -r ${builtins.toString nixarr} $out
-        chmod -R u+w $out
-
-        # 1. python-deps.nix has no jellyfin OpenAPI spec hash for 10.11.11.
-        sed -i \
-          's|"10.11.8" = "sha256-Fqzv/r1ntNn9/wPSD1wRvH9rUyjjBV0lrxw3hdBgrtA=";|"10.11.8" = "sha256-Fqzv/r1ntNn9/wPSD1wRvH9rUyjjBV0lrxw3hdBgrtA=";\n          "10.11.11" = "sha256-4p/DaeyuVGdsrrUMu8AGtcTulZkGwA8eAvb4PbnCJ/s=";|' \
-          $out/nixarr/lib/nixarr-py/python-deps.nix
-
-        # 2. pname is "nixarr" but pyproject.toml declares name = "nixarr_py".
-        #    nixpkgs' new pythonMetadataCheckPhase requires them to agree.
-        sed -i 's|pname = "nixarr";|pname = "nixarr_py";|' \
-          $out/nixarr/lib/nixarr-py/default.nix
-      '';
-
     in
     {
 
       nixosConfigurations = {
         nixos = lib.nixosSystem {
-          specialArgs = inputs // { inherit nixarrSrcPatched; };
+          specialArgs = inputs;
           modules = [
             { nixpkgs.hostPlatform = system; }
 

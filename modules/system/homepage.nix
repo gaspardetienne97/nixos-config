@@ -4,6 +4,9 @@
   config,
   ...
 }:
+let
+  iconUrl = import ../shared/dashboard-icon-url.nix;
+in
 {
 
   options.modules.homepage = {
@@ -14,6 +17,7 @@
     # Register in the homelab service registry (no tile — it IS the dashboard)
     homelab.services.homepage = {
       displayName = "Homepage";
+      icon = iconUrl "homepage.png";
       subdomain = "services";
       port = 8082;
       auth = "forward";
@@ -31,7 +35,7 @@
       settings = {
         title = "Gaspard's Homelab Services Dashboard";
         ##TODO: Use custom favicon
-        favicon = "https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/homepage.png";
+        favicon = iconUrl "homepage.png";
 
         # Modern translucent gradient background
         background = {
@@ -132,7 +136,7 @@
               {
                 href = "https://${svc.subdomain}.${domain}";
               }
-              // lib.optionalAttrs (svc.icon != null) { icon = svc.icon; }
+              // lib.optionalAttrs (svc.icon != null) { icon = iconUrl svc.icon; }
               // lib.optionalAttrs (svc.homepage.description != "") {
                 description = svc.homepage.description;
               }
@@ -152,7 +156,7 @@
             "Media & Entertainment" = [
               {
                 "Personal Website" = {
-                  icon = "homepage.png";
+                  icon = iconUrl "homepage.png";
                   href = "https://${domain}";
                   description = "Main personal website";
                   server = "localhost";
@@ -173,7 +177,7 @@
             {
               "GitHub" = [
                 {
-                  icon = "github.png";
+                  icon = iconUrl "github.png";
                   href = "https://github.com";
                 }
               ];
@@ -181,7 +185,7 @@
             {
               "NixOS Search" = [
                 {
-                  icon = "nixos.png";
+                  icon = iconUrl "nixos.png";
                   href = "https://search.nixos.org";
                 }
               ];
@@ -193,7 +197,7 @@
             {
               "Homepage Docs" = [
                 {
-                  icon = "homepage.png";
+                  icon = iconUrl "homepage.png";
                   href = "https://gethomepage.dev";
                 }
               ];
@@ -201,7 +205,7 @@
             {
               "Cloudflare" = [
                 {
-                  icon = "cloudflare.png";
+                  icon = iconUrl "cloudflare.png";
                   href = "https://dash.cloudflare.com";
                 }
               ];

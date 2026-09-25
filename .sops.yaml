@@ -1,10 +1,14 @@
 keys:
-  - &gaspard age1ut7efhktn4v2ukh3ewskhqwvlhjzmdqd3lk26jmnqhz68sgw3azsjq8jvt
+  - &gaspard age1k8lzzmlp7sywsk8qk66fz5yqyqgvrd274lhtl9jfc7qhjeds7g6sfxeyqg
   - &nixos age1dyx44lsgjxy63anxvtj557adtaz3hcgp4fqmxyu4fd47mtf6ag6slyfsmz
+  - &nixos_generated1 age1tx3g47nq32kgem7mym9892kkjfm00zmqvredrxmxkl22uzwewe8s5cac9n
+  - &nixos_generated2 age1p2snuj5qx8f9vmygfyvtqu8zc0aysz48ec8kh4k9ngy3z5y4uarq84jdm0
 creation_rules:
   - path_regex: secrets/[^/]+\.(yaml|json|env|ini|sops)$
     key_groups:
       - age:
           - *gaspard
           - *nixos
+          - *nixos_generated1
+          - *nixos_generated2
 

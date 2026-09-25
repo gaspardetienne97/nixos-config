@@ -40,6 +40,10 @@
           assertion = lib.allUnique subdomains;
           message = "homelab.services subdomains must be unique; got: ${lib.concatStringsSep ", " subdomains}";
         }
+        {
+          assertion = lib.all (svc: svc.nativeAuthPaths == [ ] || svc.auth == "forward") (lib.attrValues config.homelab.services);
+          message = "homelab.services.nativeAuthPaths requires auth = forward";
+        }
       ];
 
     environment.systemPackages = [ pkgs.caddy ];
@@ -49,7 +53,10 @@
       enable = true;
       package = pkgs.caddy.withPlugins {
         plugins = [ "github.com/caddy-dns/cloudflare@v0.2.3" ];
-        hash = "sha256-to0fhW7LWBocw1ccpPQ7e2nod7iJO9gkWZpjHsZDeu4=";
+        # Go module vendor hash; changes whenever the nixpkgs caddy version or
+        # the plugin's module graph moves. Re-pinned for caddy 2.11.4 on
+        # 2026-09-22 (was sha256-to0fhW7LWBoc...).
+        hash = "sha256-9tO1blZoDhfxBbHMYsJzEWejuAuzM36/56dBR68dVKk=";
       };
 
       # Global configuration for all sites
@@ -67,6 +74,23 @@
           svcBlock = name: svc: ''
             @${name} host ${svc.subdomain}.${domain}
             handle @${name} {
+              ${lib.optionalString (svc.nativeAuthPaths != [ ]) ''
+                @${name}_native path ${lib.concatStringsSep " " svc.nativeAuthPaths}
+                handle @${name}_native {
+                  reverse_proxy 127.0.0.1:${toString svc.port} {
+                    import ${if svc.preserveHost then "preserve_host" else "proxy_headers"}
+                    # API credentials belong to the application. Never forward
+                    # a caller-supplied identity as proxy-authenticated login.
+                    header_up -Remote-User
+                    header_up -Remote-Groups
+                    header_up -Remote-Email
+                    header_up -Remote-Name
+                    header_up -X-Authentik-*
+                    header_up -X-Forwarded-User
+                  }
+                }
+                handle {
+              ''}
               ${lib.optionalString (svc.auth == "forward") "import auth_authentik"}
               reverse_proxy localhost:${toString svc.port} {
                 import ${if svc.preserveHost then "preserve_host" else "proxy_headers"}
@@ -75,6 +99,7 @@
                   header_up Connection {>Connection}
                 ''}
               }
+              ${lib.optionalString (svc.nativeAuthPaths != [ ]) "}"}
               ${svc.extraCaddyConfig}
             }
           '';
@@ -93,7 +118,13 @@
             # Authentik - pass original Host header so Authentik knows its domain_url
             # Do NOT use import proxy_headers here - that overrides Host with localhost:9000
             # which causes Authentik to tell the browser to call localhost:9000 directly
-            reverse_proxy localhost:9000 {
+            # 127.0.0.1, not localhost: localhost resolves to ::1 first, and
+            # AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS (set in the sops
+            # environmentFile) lists only IPv4 ranges. From ::1 Authentik treats
+            # the proxy as untrusted, ignores X-Forwarded-Proto, and advertises
+            # its OIDC issuer as http:// — which go-oidc clients like headscale
+            # reject with "issuer URL did not match".
+            reverse_proxy 127.0.0.1:9000 {
               import preserve_host
             }
           }
@@ -139,7 +170,7 @@
         # Forward auth with Authentik, imported by every auth = "forward" service.
         # Requires Authentik running on port 9000 with AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS set
         (auth_authentik) {
-          forward_auth localhost:9000 {
+          forward_auth 127.0.0.1:9000 {
             uri /outpost.goauthentik.io/auth/caddy
             copy_headers X-authentik-username X-authentik-groups X-authentik-email X-authentik-name X-authentik-uid
             header_up X-Forwarded-Proto https

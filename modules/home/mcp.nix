@@ -1,5 +1,5 @@
 # Centralized MCP server configuration via mcp-servers-nix
-# Manages MCP servers for Claude Code and Claude Desktop declaratively.
+# Manages MCP servers for Claude Code and Codex declaratively.
 # Add new servers here rather than editing ~/.claude.json manually.
 { config, lib, pkgs, nix-agent, ... }:
 {
@@ -12,15 +12,30 @@
     # --- Servers with native mcp-servers-nix modules ---
     mcp-servers.programs = {
       nixos.enable = true;
-      memory.enable = true;
-      sequential-thinking.enable = true;
+      # memory.enable: broken upstream. mcp-server-memory fails to compile
+      # ("Cannot find name 'process'" — @types/node missing from its npm deps)
+      # on both the 2026-07 and 2026-09 mcp-servers-nix revs. This went unnoticed
+      # because programs.mcp.enable was unset, so nothing ever forced the build.
+      # Re-enable once upstream ships a working build.
+      # memory.enable = true;
+      # sequential-thinking: same upstream breakage as memory above.
+      # sequential-thinking.enable = true;
       context7.enable = true;
       serena.enable = true;
-      playwrigth.enable = true;
+      playwright.enable = true;
     };
 
     # --- Custom servers not yet packaged in mcp-servers-nix ---
     mcp-servers.settings.servers = {
+      dashboard-icons = {
+        command = lib.getExe' pkgs.nodejs "npx";
+        args = [
+          "-y"
+          "mcp-remote"
+          "https://dashboardicons.com/api/mcp"
+        ];
+      };
+
       # sudo-mcp: run root commands via a native OS password dialog. Source
       # audited (see overlays/sudo-mcp.nix). Grants the agent arbitrary root
       # command execution, gated by the password dialog + sudo timestamp cache.
@@ -35,16 +50,10 @@
       # Passwordless-sudo rule for switch/dry-activate/rollback lives in
       # systems/homelab/configuration.nix.
       nix-agent = {
-        command = lib.getExe nix-agent.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        command = lib.getExe' nix-agent.packages.${pkgs.stdenv.hostPlatform.system}.default "nix-agent";
         env = {
           NIX_AGENT_FLAKE = "/home/gaspard/nixos-config#nixos";
         };
-      };
-
-      # Cloudflare documentation (remote SSE)
-      cloudflare-docs = {
-        type = "sse";
-        url = "https://docs.mcp.cloudflare.com/sse";
       };
 
       # Cloudflare analytics (remote SSE) — disabled by default
@@ -61,37 +70,24 @@
           "@liuyoshio/mcp-compass"
         ];
       };
-
-      # Cloudflare management (needs CLOUDFLARE_API_TOKEN set in environment)
-      # TODO: wire CLOUDFLARE_API_TOKEN via sops secret
-      cloudflare = {
-        command = "npx";
-        args = [
-          "-y"
-          "@thelord/mcp-cloudflare"
-        ];
-        env = {
-          CLOUDFLARE_API_TOKEN = "$CLOUDFLARE_API_TOKEN";
-        };
-      };
-
-      # Discord - requires a bot token (discord.com/developers/applications)
-      # TODO: wire DISCORD_TOKEN via sops secret
-      discord = {
-        command = "npx";
-        args = [
-          "-y"
-          "@pasympa/discord-mcp"
-        ];
-        env = {
-          DISCORD_TOKEN = "$DISCORD_TOKEN";
-        };
-      };
     };
 
-    # Write mcpServers into Claude Code's config
-    # (home-manager only supports claude-code for MCP integration, not claude-desktop)
+    # mcp-servers-nix does not generate agent config itself: it only feeds
+    # home-manager's shared programs.mcp.servers. Each consumer then opts in via
+    # enableMcpIntegration, which is gated on programs.mcp.enable — so without
+    # the line below the whole chain is silently inert and no server reaches any
+    # agent.
+    programs.mcp.enable = true;
+
+    # Write mcpServers into the agents' own configs. Both modules install their
+    # package themselves, so neither belongs in home.packages.
+    # claude-desktop has no home-manager MCP integration and is not wired here.
     programs.claude-code = {
+      enable = true;
+      enableMcpIntegration = true;
+    };
+
+    programs.codex = {
       enable = true;
       enableMcpIntegration = true;
     };

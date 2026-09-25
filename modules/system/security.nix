@@ -547,15 +547,15 @@
 
       # System monitoring
       journald = {
-        extraConfig = ''
-          Storage=persistent
-          Compress=yes
-          SystemMaxUse=500M
-          SystemMaxFileSize=50M
-          SystemKeepFree=1G
-          MaxRetentionSec=30day
-          ForwardToSyslog=yes
-        '';
+        settings.Journal = {
+          Storage = "persistent";
+          Compress = true;
+          SystemMaxUse = "500M";
+          SystemMaxFileSize = "50M";
+          SystemKeepFree = "1G";
+          MaxRetentionSec = "30day";
+          ForwardToSyslog = true;
+        };
       };
 
       # Automatic log rotation

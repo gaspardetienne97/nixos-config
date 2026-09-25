@@ -2,6 +2,7 @@
 {
 
   imports = [
+    ../../modules/home/agent-skills.nix
     ../../modules/home/alacritty.nix
     ../../modules/home/bash.nix
     ../../modules/home/catppuccin.nix
@@ -17,6 +18,7 @@
     ../../modules/shared/config.nix
   ];
   modules = {
+    agent-skills.enable = true;
     alacritty.enable = true;
     bash.enable = true; # zsh.enable = true;
     catppuccin.enable = true;

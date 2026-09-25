@@ -2,9 +2,9 @@
   pkgs,
   config,
   claude-desktop,
-  codex-cli-nix,
   handy,
   nix-vite-plus,
+  orca,
   ...
 }:
 let
@@ -51,13 +51,14 @@ in
     basePackages
     ++ (with pkgs; [
       ardour
-      claude-code
+      # claude-code and codex are installed by their home-manager modules
+      # (programs.claude-code / programs.codex in modules/home/mcp.nix).
       # -fhs variant so MCP servers can run inside it (see modules/home/mcp.nix)
       claude-desktop.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop-fhs
-      codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
       pkgs.codex-desktop-with-computer-use
       code-cursor
       emdash
+      orca.packages.${pkgs.stdenv.hostPlatform.system}.default
       freecad-wayland
       gimp
       handy.packages.${pkgs.stdenv.hostPlatform.system}.handy

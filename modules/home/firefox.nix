@@ -16,5 +16,15 @@
     programs.firefox.configPath = ".mozilla/firefox"; # keep legacy path (stateVersion < 26.05)
     programs.firefox.profiles.default.extensions.force = true;
 
+    # Home Manager owns mimeapps.list, so browser defaults must be set here.
+    xdg.mimeApps = {
+      enable = true;
+      defaultApplications = {
+        "text/html" = "firefox.desktop";
+        "application/xhtml+xml" = "firefox.desktop";
+        "x-scheme-handler/http" = "firefox.desktop";
+        "x-scheme-handler/https" = "firefox.desktop";
+      };
+    };
   };
 }

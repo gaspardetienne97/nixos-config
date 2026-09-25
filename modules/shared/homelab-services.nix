@@ -40,10 +40,15 @@
             default = [ "homelab-admin" ];
             description = "Authentik groups granted access (policy bindings).";
           };
+          nativeAuthPaths = lib.mkOption {
+            type = lib.types.listOf (lib.types.strMatching "/[A-Za-z0-9_/*.-]*");
+            default = [ ];
+            description = "Paths authenticated by the application instead of browser forward auth. The upstream must enforce authentication on these paths.";
+          };
           icon = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "Icon name, e.g. \"jellyfin.png\" (homepage tile).";
+            description = "Dashboard Icons PNG filename or absolute URL, shared by Homepage and Authentik application tiles.";
           };
           websockets = lib.mkOption {
             type = lib.types.bool;

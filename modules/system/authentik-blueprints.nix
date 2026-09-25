@@ -12,6 +12,7 @@
 { lib, config }:
 
 let
+  iconUrl = import ../shared/dashboard-icon-url.nix;
   domain = config.homelab.domain;
   services = config.homelab.services;
   url = svc: "https://${svc.subdomain}.${domain}";
@@ -130,6 +131,7 @@ let
         name: "${svc.displayName}"
         slug: "${key}"
         meta_launch_url: "${url svc}"
+        icon: ${builtins.toJSON (iconUrl svc.icon)}
         open_in_new_tab: true
         provider: !KeyOf "provider-${key}"
   '';
@@ -350,6 +352,7 @@ let
         name: "${appName}"
         slug: "${key}-oidc"
         meta_launch_url: "${url services.${key}}"
+        icon: ${builtins.toJSON (iconUrl services.${key}.icon)}
         open_in_new_tab: true
         provider: !KeyOf "provider-${key}-oidc"
   '';
