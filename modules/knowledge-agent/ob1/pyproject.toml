@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ob1-server"
+version = "0.1.0"
+description = "OB1 (Open Brain) on local Postgres + Ollama: MCP tools, capture API, CalDAV task broker"
+requires-python = ">=3.12"
+
+[project.scripts]
+ob1-server = "ob1_server.app:main"
+
+[tool.setuptools.packages.find]
+include = ["ob1_server*"]
+
+[tool.pytest.ini_options]
+markers = ["network: needs real network; run manually"]
+addopts = "-m 'not network'"

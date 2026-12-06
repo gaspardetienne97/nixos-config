@@ -1,0 +1,24 @@
+--- a/bridge.js	2026-09-25 03:43:47.345904131 -0400
++++ b/bridge.js	2026-09-25 03:43:47.356453680 -0400
+@@ -31,6 +31,7 @@
+ import { tmpdir } from 'os';
+ import qrcode from 'qrcode-terminal';
+ import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
++import { createOutboundGate } from './outbound_gate.js';
+ import { createOutboundIdTracker } from './outbound_ids.js';
+ import { classifyOwnerMessageGate } from './owner_message_gate.js';
+ import {
+@@ -825,6 +826,13 @@
+   next();
+ });
+ 
++// knowledge-agent: every outbound route may only target the owner allowlist.
++// Hermes has no approval hook for sends, so strangers are unreachable instead.
++app.use(createOutboundGate({
++  allowlistMatches: (id) => matchesAllowedUser(id, ALLOWED_USERS, SESSION_DIR),
++  log: (event) => console.log(JSON.stringify({ event: 'outbound_gate', ...event })),
++}));
++
+ // Poll for new messages (long-poll style)
+ app.get('/messages', (req, res) => {
+   const msgs = messageQueue.splice(0, messageQueue.length);
