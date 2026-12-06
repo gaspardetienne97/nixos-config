@@ -201,6 +201,15 @@ def test_crlf_new_learned_section_stays_crlf(cfg):
     assert all(line.endswith(b"\r") for line in data.split(b"\n")[:-1])
 
 
+def test_heading_with_trailing_whitespace_is_not_duplicated():
+    text = "# N\n\n## Learned \n- one\n\n## Later\n"
+    assert vault.insert_under_heading(text, "## Learned", "- two") == (
+        "# N\n\n## Learned \n- one\n- two\n\n## Later\n"
+    )
+    crlf = "# N\r\n## Learned\t\r\n- one\r\n"
+    assert vault.insert_under_heading(crlf, "## Learned", "- two") == "# N\r\n## Learned\t\r\n- one\r\n- two\r\n"
+
+
 def test_replace_recognizes_crlf_frontmatter(cfg):
     (cfg.vault_dir / "30-Resources").mkdir(parents=True)
     path = cfg.vault_dir / "30-Resources/Topic.md"

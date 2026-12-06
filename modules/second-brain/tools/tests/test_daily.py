@@ -110,3 +110,146 @@ def test_thought_gives_up_with_conflict_after_repeated_device_edits(cfg, monkeyp
     assert err.value.code == CONFLICT
     assert len(calls) == daily.ATTEMPTS
     assert "idea" not in note.read_text()
+
+
+def fill(template, day="2026-12-06", yesterday="2026-12-05", tomorrow="2026-12-07"):
+    return (
+        template.replace("{{date}}", day).replace("{{yesterday}}", yesterday).replace("{{tomorrow}}", tomorrow)
+    )
+
+
+PHONE = fill(TEMPLATE)  # what the phone's daily-notes plugin creates
+YESTERDAY = "Periodic Notes/Daily/2026-12-05.md"
+
+
+def captures(cfg, rel=NOTE):
+    text = (cfg.vault_dir / rel).read_text()
+    section = text.split("## Quick Captures\n", 1)[1]
+    return [ln for ln in section.split("\n") if ln.startswith("- ")]
+
+
+def test_phone_copy_created_mid_write_keeps_both(cfg, monkeypatch):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    real = history.snapshot_path
+    calls = []
+
+    def phone_creates_note(cfg_, rel):
+        calls.append(rel)
+        if len(calls) == 1:  # synced in after add_thought saw no note
+            put(cfg, NOTE, PHONE.replace("- [ ] Main priority", "- [ ] Feed the starter"))
+        return real(cfg_, rel)
+
+    monkeypatch.setattr(history, "snapshot_path", phone_creates_note)
+    out = daily.add_thought(cfg, "idea", now=datetime(2026, 12, 6, 7, 0))
+    text = (cfg.vault_dir / NOTE).read_text()
+    assert "- [ ] Feed the starter" in text
+    assert text.count("idea") == 1
+    assert "## Quick Captures\n- 07:00 idea\n\n## Reflections" in text
+    assert out["created"] is False
+    assert out["healed"] == []
+
+
+def test_created_flag(cfg):
+    first = daily.add_thought(cfg, "one", now=datetime(2026, 12, 6, 7, 0))
+    second = daily.add_thought(cfg, "two", now=datetime(2026, 12, 6, 8, 0))
+    assert (first["created"], second["created"]) == (True, False)
+
+
+def test_every_thought_goes_to_the_ledger(cfg):
+    daily.add_thought(cfg, "one", now=datetime(2026, 12, 6, 7, 0))
+    daily.add_thought(cfg, " two\nlines ", now=datetime(2026, 12, 6, 8, 0))
+    led = cfg.state_dir / "captures/2026-12-06.jsonl"
+    entries = [json.loads(ln) for ln in led.read_text().split("\n") if ln]
+    assert entries == [
+        {"day": "2026-12-06", "line": "- 07:00 one"},
+        {"day": "2026-12-06", "line": "- 08:00 two lines"},
+    ]
+
+
+def test_failed_thought_is_not_in_the_ledger(cfg, monkeypatch):
+    def boom(*args, **kwargs):
+        raise vault.ToolError("disk full")
+
+    monkeypatch.setattr(vault, "write", boom)
+    with pytest.raises(ToolError):
+        daily.add_thought(cfg, "lost", now=datetime(2026, 12, 6, 7, 0))
+    assert not (cfg.state_dir / "captures/2026-12-06.jsonl").exists()
+
+
+def test_note_replaced_wholesale_is_healed(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "first", now=datetime(2026, 12, 6, 8, 0))
+    daily.add_thought(cfg, "second", now=datetime(2026, 12, 6, 9, 0))
+    put(cfg, NOTE, PHONE)  # the sync kept the phone's fresh copy
+    out = daily.add_thought(cfg, "third", now=datetime(2026, 12, 6, 10, 0))
+    assert captures(cfg) == ["- 08:00 first", "- 09:00 second", "- 10:00 third"]
+    assert out["healed"] == ["2026-12-06"]
+    assert out["created"] is False
+
+
+def test_owner_deleting_one_capture_is_respected(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "first", now=datetime(2026, 12, 6, 8, 0))
+    daily.add_thought(cfg, "second", now=datetime(2026, 12, 6, 9, 0))
+    note = cfg.vault_dir / NOTE
+    note.write_text(note.read_text().replace("- 08:00 first\n", ""))
+    out = daily.add_thought(cfg, "third", now=datetime(2026, 12, 6, 10, 0))
+    assert captures(cfg) == ["- 09:00 second", "- 10:00 third"]
+    assert out["healed"] == []
+
+
+def test_deleted_note_is_recreated_with_earlier_captures(cfg):
+    daily.add_thought(cfg, "first", now=datetime(2026, 12, 6, 8, 0))
+    (cfg.vault_dir / NOTE).unlink()
+    out = daily.add_thought(cfg, "second", now=datetime(2026, 12, 6, 9, 0))
+    assert (cfg.vault_dir / NOTE).read_text() == (
+        "# 2026-12-06\n\n## Quick Captures\n- 08:00 first\n- 09:00 second\n"
+    )
+    assert out["created"] is True
+    assert out["healed"] == ["2026-12-06"]
+
+
+def test_yesterday_replaced_wholesale_is_healed(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "late", now=datetime(2026, 12, 5, 23, 50))
+    put(cfg, YESTERDAY, fill(TEMPLATE, "2026-12-05", "2026-12-04", "2026-12-06"))
+    out = daily.add_thought(cfg, "early", now=datetime(2026, 12, 6, 0, 10))
+    assert captures(cfg, YESTERDAY) == ["- 23:50 late"]
+    assert captures(cfg) == ["- 00:10 early"]
+    assert out["healed"] == ["2026-12-05"]
+
+
+def test_yesterday_left_alone_when_deleted_or_partly_kept(cfg):
+    daily.add_thought(cfg, "a", now=datetime(2026, 12, 5, 20, 0))
+    daily.add_thought(cfg, "b", now=datetime(2026, 12, 5, 21, 0))
+    note = cfg.vault_dir / YESTERDAY
+    note.write_text(note.read_text().replace("- 20:00 a\n", ""))
+    out = daily.add_thought(cfg, "c", now=datetime(2026, 12, 6, 7, 0))
+    assert captures(cfg, YESTERDAY) == ["- 21:00 b"]
+    assert out["healed"] == []
+    note.unlink()
+    out = daily.add_thought(cfg, "d", now=datetime(2026, 12, 6, 8, 0))
+    assert not note.exists()
+    assert out["healed"] == []
+
+
+def test_older_days_are_not_healed(cfg):
+    daily.add_thought(cfg, "old", now=datetime(2026, 12, 4, 9, 0))
+    put(cfg, "Periodic Notes/Daily/2026-12-04.md", "# 2026-12-04\n")
+    out = daily.add_thought(cfg, "new", now=datetime(2026, 12, 6, 9, 0))
+    assert (cfg.vault_dir / "Periodic Notes/Daily/2026-12-04.md").read_text() == "# 2026-12-04\n"
+    assert out["healed"] == []
+
+
+def test_template_title_and_time_are_filled(cfg):
+    put(cfg, "Templates/Daily Note.md", "# {{title}}\ncreated {{time}}\n\n## Quick Captures\n")
+    daily.add_thought(cfg, "idea", now=datetime(2026, 12, 6, 7, 5))
+    assert (cfg.vault_dir / NOTE).read_text() == (
+        "# 2026-12-06\ncreated 07:05\n\n## Quick Captures\n- 07:05 idea\n"
+    )
+
+
+def test_unsupported_template_variable_falls_back(cfg):
+    put(cfg, "Templates/Daily Note.md", "# {{date:dddd}} {{date}}\n\n## Quick Captures\n")
+    daily.add_thought(cfg, "idea", now=datetime(2026, 12, 6, 7, 0))
+    assert (cfg.vault_dir / NOTE).read_text() == "# 2026-12-06\n\n## Quick Captures\n- 07:00 idea\n"

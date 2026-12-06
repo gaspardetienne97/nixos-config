@@ -197,14 +197,13 @@ def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
 def insert_under_heading(text: str, heading: str, line: str) -> str:
     """Add `line` at the end of `heading`'s section (created at the end if missing).
 
-    The section ends at the next H1/H2 or a `---` rule; the file's line
-    endings (LF or CRLF) are kept.
+    The heading matches ignoring trailing whitespace. The section ends at the
+    next H1/H2 or a `---` rule; the file's line endings (LF or CRLF) are kept.
     """
     nl = "\r\n" if "\r\n" in text else "\n"
     lines = text.rstrip("\r\n").split(nl)
-    try:
-        start = lines.index(heading)
-    except ValueError:
+    start = next((i for i, ln in enumerate(lines) if ln.rstrip() == heading), None)
+    if start is None:
         return nl.join(lines) + f"{nl}{nl}{heading}{nl}{line}{nl}"
     end = start + 1
     while end < len(lines) and not SECTION_END.match(lines[end]) and lines[end] != "---":
