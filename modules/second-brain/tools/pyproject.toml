@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "second-brain-tools"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[project.scripts]
+vault-extract = "second_brain.cli:extract_main"
+vault-read = "second_brain.cli:read_main"
+vault-search = "second_brain.cli:search_main"
+vault-write = "second_brain.cli:write_main"
+vault-commit = "second_brain.cli:commit_main"
+vault-undo = "second_brain.cli:undo_main"
+vault-init = "second_brain.cli:init_main"
+
+[tool.setuptools.packages.find]
+include = ["second_brain*"]
+
+[tool.pytest.ini_options]
+markers = ["network: needs the internet; not run in the Nix build"]
+addopts = "-m 'not network'"
