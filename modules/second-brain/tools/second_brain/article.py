@@ -10,7 +10,7 @@ from readability import Document
 from trafilatura.utils import decode_file
 
 from . import pdf
-from .common import Fetched, ToolError, fetch
+from .common import ToolError, fetch
 
 # Below this, trafilatura probably grabbed boilerplate rather than the article.
 MIN_TRAFILATURA_CHARS = 200
@@ -24,21 +24,32 @@ def _readability(page: str) -> tuple[str, str]:
     return doc.short_title(), "\n\n".join(line for line in lines if line)
 
 
-def _page_text(got: Fetched) -> str:
-    """The HTTP charset if declared, else trafilatura's sniffing (<meta>, then detection)."""
-    return got.text() if got.encoding else decode_file(got.body)
+def _decode(body: bytes, encoding: str | None) -> str:
+    """The charset the HTTP header declared, else trafilatura's guess (UTF-8, then charset detection)."""
+    if encoding:
+        try:
+            return body.decode(encoding, errors="replace")
+        except LookupError:  # bogus charset from the server
+            pass
+    return decode_file(body)
 
 
 def extract_article(url: str) -> dict[str, Any]:
     got = fetch(url)
     # Routed here when HEAD said nothing (refused, or no .pdf in the path).
-    if "pdf" in got.content_type or got.body[:5] == b"%PDF-":
-        return pdf.extract_pdf_bytes(got.body, got.final_url)
-    page = _page_text(got)
+    if "pdf" in got.content_type or pdf.is_pdf(got.body):
+        return pdf.extract_pdf_bytes(got.body, got.final_url, got.encoding)
+    return extract_html(got.body, got.final_url, got.encoding, requested_url=url)
 
-    meta = trafilatura.extract_metadata(page, default_url=got.final_url)
+
+def extract_html(
+    body: bytes, final_url: str, encoding: str | None = None, requested_url: str | None = None
+) -> dict[str, Any]:
+    """An HTML page already downloaded from `final_url`."""
+    page = _decode(body, encoding)
+    meta = trafilatura.extract_metadata(page, default_url=final_url)
     text = trafilatura.extract(
-        page, url=got.final_url, include_comments=False, include_tables=True, favor_recall=True
+        page, url=final_url, include_comments=False, include_tables=True, favor_recall=True
     )
     extractor, fallback_title = "trafilatura", None
     if not text or len(text) < MIN_TRAFILATURA_CHARS:
@@ -48,14 +59,17 @@ def extract_article(url: str) -> dict[str, Any]:
     if len(text) < MIN_TEXT_CHARS:
         raise ToolError("no readable article text (paywall or JavaScript-only page?)")
 
-    title = (meta.title if meta and meta.title else None) or fallback_title or got.final_url
+    title = (meta.title if meta and meta.title else None) or fallback_title or final_url
+    # The page's canonical claim is informative only: identity is where we actually were.
+    canonical = meta.url if meta and meta.url and meta.url != final_url else None
     return {
         "title": title.strip(),
         "text": text,
         "meta": {
             "type": "article",
-            "source_url": (meta.url if meta and meta.url else None) or got.final_url,
-            "requested_url": url,
+            "source_url": final_url,
+            "requested_url": requested_url or final_url,
+            "canonical_url": canonical,
             "author": meta.author if meta else None,
             "published": meta.date if meta else None,
             "site": meta.sitename if meta else None,

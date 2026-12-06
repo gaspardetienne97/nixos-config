@@ -8,14 +8,18 @@ Every CLI prints exactly one JSON object on stdout. On failure it prints
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
+import socket
 import sys
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -26,6 +30,9 @@ CONFLICT = 4
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) second-brain/0.1"
 HTTP_TIMEOUT = 30
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+MAX_REDIRECTS = 5
+
+_CACHE_PREFIX = re.compile(r"^doc_[0-9a-f]{12}_")
 
 
 class ToolError(Exception):
@@ -41,6 +48,7 @@ class ToolError(Exception):
 class Config:
     vault_dir: Path
     state_dir: Path
+    document_dir: Path  # Hermes' Telegram document cache: the only local files we read
     whisper_model: str
     whisper_max_seconds: int
 
@@ -66,6 +74,7 @@ def config() -> Config:
     return Config(
         vault_dir=Path(env("SB_VAULT_DIR", "/vault/datastorage/obsidian")),
         state_dir=Path(env("SB_STATE_DIR", "/var/lib/hermes/second-brain")),
+        document_dir=Path(env("SB_DOCUMENT_DIR", "/var/lib/hermes/.hermes/cache/documents")),
         whisper_model=env("SB_WHISPER_MODEL", "small"),
         whisper_max_seconds=int(env("SB_WHISPER_MAX_SECONDS", "7200")),
     )
@@ -96,16 +105,70 @@ def _declared_encoding(content_type: str, requests_encoding: str | None) -> str 
     return requests_encoding if "charset=" in content_type.lower() else None
 
 
-def fetch(url: str) -> Fetched:
-    """GET with a browser-ish UA, redirects followed, and a size cap."""
+def is_url(source: str) -> bool:
+    return source.lower().startswith(("http://", "https://"))
+
+
+def strip_cache_prefix(name: str) -> str:
+    """Hermes caches Telegram documents as doc_<12 hex>_<original name>."""
+    return _CACHE_PREFIX.sub("", name, count=1)
+
+
+def _require_public(url: str) -> None:
+    """Refuse anything but http(s) to globally routable addresses.
+
+    The server hosts admin UIs and databases on loopback, the LAN and the
+    tailnet; a link (or a redirect) must not reach them. Every address the
+    host resolves to must be global. DNS rebinding between this check and
+    the connection is out of scope (the unit's IPAddressDeny backs this up).
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ToolError(f"only http(s) URLs can be fetched: {url}", code=INVALID)
+    host = parts.hostname
     try:
-        with requests.get(
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError as err:
+        raise ToolError(f"bad URL: {url}: {err}", code=INVALID) from err
+    if not host:
+        raise ToolError(f"bad URL (no host): {url}", code=INVALID)
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as err:
+        raise ToolError(f"fetch failed: cannot resolve {host}: {err}") from err
+    for *_, sockaddr in infos:
+        addr = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+        if addr.version == 6 and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        if not addr.is_global or addr.is_multicast:  # 224/4 counts as "global"
+            raise ToolError(f"refusing to fetch a private or local address: {host}", code=INVALID)
+    if not infos:
+        raise ToolError(f"fetch failed: {host} has no addresses")
+
+
+def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
+    """One request, following up to MAX_REDIRECTS redirects by hand, each hop checked."""
+    for _ in range(MAX_REDIRECTS + 1):
+        _require_public(url)
+        resp = requests.request(
+            method,
             url,
             headers={"User-Agent": USER_AGENT, "Accept-Language": "en;q=1.0, *;q=0.5"},
             timeout=HTTP_TIMEOUT,
-            stream=True,
-            allow_redirects=True,
-        ) as resp:
+            allow_redirects=False,
+            **kwargs,
+        )
+        if not resp.is_redirect:
+            return resp
+        resp.close()
+        url = urljoin(url, resp.headers["Location"])
+    raise ToolError(f"too many redirects (more than {MAX_REDIRECTS})")
+
+
+def fetch(url: str) -> Fetched:
+    """GET with a browser-ish UA, redirects followed, public addresses only, and a size cap."""
+    try:
+        with _request("GET", url, stream=True) as resp:
             resp.raise_for_status()
             chunks, size = [], 0
             for chunk in resp.iter_content(64 * 1024):
@@ -125,15 +188,13 @@ def fetch(url: str) -> Fetched:
 
 
 def content_type(url: str) -> str:
-    """Best-effort Content-Type without downloading the body."""
+    """Best-effort Content-Type without downloading the body; "" when unknown or refused."""
     try:
-        resp = requests.head(
-            url, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT, allow_redirects=True
-        )
-        if not resp.ok:  # an error page's text/html says nothing about the resource
-            return ""
-        return resp.headers.get("Content-Type", "").lower()
-    except requests.RequestException:
+        with _request("HEAD", url) as resp:
+            if not resp.ok:  # an error page's text/html says nothing about the resource
+                return ""
+            return resp.headers.get("Content-Type", "").lower()
+    except (requests.RequestException, ToolError):
         return ""
 
 

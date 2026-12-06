@@ -14,13 +14,13 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import article, pdf, youtube
-from .common import Config, ToolError, content_type
+from .common import INVALID, Config, ToolError, content_type, is_url, strip_cache_prefix
 
 YOUTUBE_HOSTS = {"youtube.com", "youtu.be", "music.youtube.com"}
 
 
 def detect_kind(source: str) -> str:
-    if not source.startswith(("http://", "https://")):
+    if not is_url(source):
         return "pdf" if source.lower().endswith(".pdf") else "text"
     url = urlparse(source)
     host = (url.hostname or "").lower().removeprefix("www.").removeprefix("m.")
@@ -31,14 +31,34 @@ def detect_kind(source: str) -> str:
     return "pdf" if "pdf" in content_type(source) else "article"
 
 
-def _local_text(source: str) -> dict[str, Any]:
+def _cached_document(cfg: Config, source: str) -> Path:
+    """Local files only from Hermes' Telegram document cache, never elsewhere on the server."""
     path = Path(source)
     if not path.is_file():
-        raise ToolError(f"no such file: {source}")
-    text = path.read_text(encoding="utf-8", errors="replace").strip()
+        raise ToolError("not a URL (missing https://) or a file from the document cache", code=INVALID)
+    resolved = path.resolve()
+    if not resolved.is_relative_to(cfg.document_dir.resolve()):
+        raise ToolError("files must come from the Telegram document cache", code=INVALID)
+    return resolved
+
+
+def _local_file(path: Path) -> dict[str, Any]:
+    data = path.read_bytes()
+    if pdf.is_pdf(data) or path.suffix.lower() == ".pdf":
+        return pdf.extract_pdf(str(path))
+    unsupported = ToolError(
+        f"unsupported file type {path.suffix or '(none)'}; send a PDF or plain text", code=INVALID
+    )
+    if b"\x00" in data:
+        raise unsupported
+    try:
+        text = data.decode("utf-8-sig").strip()
+    except UnicodeDecodeError:
+        raise unsupported from None
     if not text:
-        raise ToolError(f"{path.name} is empty")
-    return {"title": path.stem, "text": text, "meta": {"type": "text", "source_url": ""}}
+        raise ToolError(f"{path.name} is empty", code=INVALID)
+    title = strip_cache_prefix(path.stem)
+    return {"title": title, "text": text, "meta": {"type": "text", "source_url": ""}}
 
 
 def _write_atomically(path: Path, content: str) -> None:
@@ -54,15 +74,16 @@ def _write_atomically(path: Path, content: str) -> None:
 
 
 def extract(cfg: Config, source: str) -> dict[str, Any]:
-    kind = detect_kind(source)
-    if kind == "video":
+    if not is_url(source):
+        path = _cached_document(cfg, source)
+        kind, got = "text", _local_file(path)
+        source = str(path)
+    elif (kind := detect_kind(source)) == "video":
         got = youtube.extract_video(source, cfg)
     elif kind == "pdf":
-        got = pdf.extract_pdf(source)
-    elif kind == "article":
-        got = article.extract_article(source)  # may turn out to be a PDF
+        got = pdf.extract_pdf(source)  # may turn out to be HTML
     else:
-        got = _local_text(source)
+        got = article.extract_article(source)  # may turn out to be a PDF
     origin = got["meta"].get("source_url") or source
     rid = hashlib.sha256(origin.encode()).hexdigest()[:12]
     cfg.raw_dir.mkdir(parents=True, exist_ok=True)
