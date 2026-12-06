@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -22,6 +23,11 @@ from .common import CONFLICT, INVALID, Config, ToolError
 WRITABLE = ("Sources/", "Periodic Notes/Daily/", "10-Projects/", "20-Areas/", "30-Resources/", "_meta/")
 LEARNED = "## Learned"
 ABSENT = "absent"
+# Break wikilinks/Obsidian (# ^ [ ] |), Windows/Nextcloud clients (\ : * ? " < >)
+# or the one-path-per-line journal (control characters). "/" separates folders.
+FORBIDDEN = re.compile(r'[\x00-\x1f\\:*?"<>|#^\[\]]')
+FORBIDDEN_DESC = 'control characters and \\ : * ? " < > | # ^ [ ]'
+SECTION_END = re.compile(r"#{1,2} ")
 
 META_SEED = {
     "_meta/index.md": (
@@ -36,8 +42,13 @@ META_SEED = {
 
 
 def normalize(rel: str) -> str:
-    p = PurePosixPath(rel.strip())
-    if not rel.strip() or p.is_absolute() or any(
+    stripped = rel.strip()
+    if FORBIDDEN.search(stripped):
+        raise ToolError(
+            f"invalid vault path: {rel!r}; forbidden characters: {FORBIDDEN_DESC}", code=INVALID
+        )
+    p = PurePosixPath(stripped)
+    if not stripped or p.is_absolute() or any(
         part in ("..", "") or part.startswith(".") for part in p.parts
     ):
         raise ToolError(f"invalid vault path: {rel!r}", code=INVALID)
@@ -55,6 +66,7 @@ def digest(text: str | None) -> str:
 
 
 def frontmatter(text: str) -> dict[str, Any]:
+    text = text.replace("\r\n", "\n")
     if not text.startswith("---\n"):
         return {}
     end = text.find("\n---\n", 4)
@@ -68,8 +80,15 @@ def frontmatter(text: str) -> dict[str, Any]:
 
 
 def current(cfg: Config, rel: str) -> str | None:
+    """The note's exact text (line endings preserved), or None if it does not exist."""
     path = cfg.vault_dir / rel
-    return path.read_text(encoding="utf-8") if path.is_file() else None
+    if not path.is_file():
+        return None
+    try:
+        with path.open(encoding="utf-8", newline="") as f:
+            return f.read()
+    except UnicodeDecodeError:
+        raise ToolError(f"{rel} is not UTF-8; edit it by hand", code=INVALID) from None
 
 
 def read(cfg: Config, rel: str) -> dict[str, Any]:
@@ -102,19 +121,31 @@ def _check_hash(cfg: Config, rel: str, expected: str) -> str | None:
     return text
 
 
-def write(cfg: Config, rel: str, text: str) -> dict[str, Any]:
-    """Atomic write (temp file + rename in the same directory), then journal."""
+def write(cfg: Config, rel: str, text: str, exclusive: bool = False) -> dict[str, Any]:
+    """Atomic write (temp file + rename in the same directory), then journal.
+
+    With `exclusive`, the temp file is published with link(2), which fails if
+    the path exists, so a note that appeared since the caller checked is never
+    clobbered.
+    """
     path = cfg.vault_dir / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".sb-tmp-", suffix=".md", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
         os.chmod(tmp, 0o660)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+        if exclusive:
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                raise ToolError(
+                    f"{rel} already exists; read it and append instead", code=CONFLICT
+                ) from None
+        else:
+            os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)  # gone after replace; the extra name after link
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
     with cfg.pending_file.open("a", encoding="utf-8") as f:
         f.write(rel + "\n")
@@ -126,24 +157,29 @@ def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
     _check_writable(rel)
     if current(cfg, rel) is not None:
         raise ToolError(f"{rel} already exists; read it and append instead", code=CONFLICT)
-    return write(cfg, rel, text)
+    return write(cfg, rel, text, exclusive=True)
 
 
 def insert_under_heading(text: str, heading: str, line: str) -> str:
-    """Add `line` at the end of `heading`'s section (created at the end if missing)."""
-    lines = text.rstrip("\n").split("\n")
+    """Add `line` at the end of `heading`'s section (created at the end if missing).
+
+    The section ends at the next H1/H2 or a `---` rule; the file's line
+    endings (LF or CRLF) are kept.
+    """
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.rstrip("\r\n").split(nl)
     try:
         start = lines.index(heading)
     except ValueError:
-        return "\n".join(lines) + f"\n\n{heading}\n{line}\n"
+        return nl.join(lines) + f"{nl}{nl}{heading}{nl}{line}{nl}"
     end = start + 1
-    while end < len(lines) and not lines[end].startswith("## ") and lines[end] != "---":
+    while end < len(lines) and not SECTION_END.match(lines[end]) and lines[end] != "---":
         end += 1
     at = end
     while at > start + 1 and not lines[at - 1].strip():
         at -= 1
     lines.insert(at, line)
-    return "\n".join(lines) + "\n"
+    return nl.join(lines) + nl
 
 
 def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[str, Any]:
@@ -152,8 +188,11 @@ def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[st
     text = _check_hash(cfg, rel, expected)
     if text is None:
         raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
-    line = bullet if bullet.startswith("- ") else f"- {bullet}"
-    if line in text.split("\n"):
+    body = " ".join(bullet.removeprefix("- ").split())  # one line: no injected headings
+    if not body:
+        raise ToolError("empty bullet", code=INVALID)
+    line = f"- {body}"
+    if line in text.splitlines():
         return {"path": rel, "hash": digest(text), "unchanged": True}
     return write(cfg, rel, insert_under_heading(text, LEARNED, line))
 
@@ -175,7 +214,12 @@ def seed_meta(cfg: Config) -> list[str]:
     created = []
     for rel, text in META_SEED.items():
         if current(cfg, rel) is None:
-            write(cfg, rel, text)
+            try:
+                write(cfg, rel, text, exclusive=True)
+            except ToolError as err:
+                if err.code != CONFLICT:  # CONFLICT: it appeared meanwhile; keep it
+                    raise
+                continue
             created.append(rel)
     return created
 

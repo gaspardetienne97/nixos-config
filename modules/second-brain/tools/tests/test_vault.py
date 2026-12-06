@@ -1,3 +1,5 @@
+import stat
+
 import pytest
 
 from second_brain import vault
@@ -11,12 +13,34 @@ def put(cfg, rel, text):
 
 
 @pytest.mark.parametrize(
-    "rel", ["../etc/passwd.md", "/abs.md", ".obsidian/app.md", "Sources/.hidden.md", "Sources/x.txt", ""]
+    "rel",
+    [
+        "../etc/passwd.md",
+        "/abs.md",
+        ".obsidian/app.md",
+        "Sources/.hidden.md",
+        "Sources/x.txt",
+        "",
+        "Sources/AC:DC.md",
+        "Sources/a?b.md",
+        "Sources/a\nb.md",
+        "Sources/[x].md",
+        "Sources/a#b.md",
+    ],
 )
 def test_normalize_rejects(rel):
     with pytest.raises(ToolError) as e:
         vault.normalize(rel)
     assert e.value.code == INVALID
+
+
+def test_normalize_names_forbidden_characters():
+    with pytest.raises(ToolError, match="forbidden characters"):
+        vault.normalize("Sources/AC:DC.md")
+
+
+def test_normalize_cleans_valid_paths():
+    assert vault.normalize("Sources/./a.md") == "Sources/a.md"
 
 
 @pytest.mark.parametrize("rel", ["Templates/x.md", "40-Archive/x.md", "Welcome.md", "00-Inbox/x.md"])
@@ -103,3 +127,120 @@ def test_seed_meta_creates_agent_maintained_index_and_log(cfg):
     assert vault.seed_meta(cfg) == ["_meta/index.md", "_meta/log.md"]
     assert vault.read(cfg, "_meta/index.md")["maintained_by"] == "agent"
     assert vault.seed_meta(cfg) == []
+
+
+def test_append_learned_flattens_bullet_to_one_line(cfg):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "x\n## Injected", h)
+    lines = (cfg.vault_dir / "30-Resources/AI.md").read_text().splitlines()
+    assert "- x ## Injected" in lines
+    assert "## Injected" not in lines
+
+
+@pytest.mark.parametrize("bullet", ["", "   ", "- ", "\n\t"])
+def test_append_learned_rejects_empty_bullet(cfg, bullet):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    with pytest.raises(ToolError, match="empty bullet") as e:
+        vault.append_learned(cfg, "30-Resources/AI.md", bullet, h)
+    assert e.value.code == INVALID
+
+
+def test_exclusive_write_refuses_existing_file(cfg):
+    put(cfg, "Sources/a.md", "original\n")
+    with pytest.raises(ToolError, match="already exists") as e:
+        vault.write(cfg, "Sources/a.md", "clobber\n", exclusive=True)
+    assert e.value.code == CONFLICT
+    assert (cfg.vault_dir / "Sources/a.md").read_text() == "original\n"
+    assert not list((cfg.vault_dir / "Sources").glob(".sb-tmp-*"))
+    assert not cfg.pending_file.exists()
+
+
+def test_exclusive_write_creates_and_cleans_up(cfg):
+    vault.write(cfg, "Sources/new.md", "n\n", exclusive=True)
+    assert (cfg.vault_dir / "Sources/new.md").read_text() == "n\n"
+    assert not list((cfg.vault_dir / "Sources").glob(".sb-tmp-*"))
+    assert cfg.pending_file.read_text().splitlines() == ["Sources/new.md"]
+
+
+def test_seed_meta_keeps_existing_files(cfg):
+    put(cfg, "_meta/index.md", "mine\n")
+    assert vault.seed_meta(cfg) == ["_meta/log.md"]
+    assert (cfg.vault_dir / "_meta/index.md").read_text() == "mine\n"
+
+
+def test_crlf_note_stays_crlf(cfg):
+    (cfg.vault_dir / "30-Resources").mkdir(parents=True)
+    path = cfg.vault_dir / "30-Resources/Win.md"
+    path.write_bytes(b"# Win\r\n\r\n## Learned\r\n- one\r\n\r\n## Later\r\ntext\r\n")
+    h = vault.read(cfg, "30-Resources/Win.md")["hash"]
+    out = vault.append_learned(cfg, "30-Resources/Win.md", "two", h)
+    assert path.read_bytes() == b"# Win\r\n\r\n## Learned\r\n- one\r\n- two\r\n\r\n## Later\r\ntext\r\n"
+    again = vault.append_learned(cfg, "30-Resources/Win.md", "two", out["hash"])
+    assert again["unchanged"] is True
+
+
+def test_crlf_new_learned_section_stays_crlf(cfg):
+    (cfg.vault_dir / "30-Resources").mkdir(parents=True)
+    path = cfg.vault_dir / "30-Resources/Win.md"
+    path.write_bytes(b"# Win\r\n\r\nprose\r\n")
+    h = vault.read(cfg, "30-Resources/Win.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/Win.md", "x", h)
+    data = path.read_bytes()
+    assert data == b"# Win\r\n\r\nprose\r\n\r\n## Learned\r\n- x\r\n"
+    assert all(line.endswith(b"\r") for line in data.split(b"\n")[:-1])
+
+
+def test_replace_recognizes_crlf_frontmatter(cfg):
+    (cfg.vault_dir / "30-Resources").mkdir(parents=True)
+    path = cfg.vault_dir / "30-Resources/Topic.md"
+    agent = b"---\r\nmaintained_by: agent\r\n---\r\n# Topic\r\n"
+    path.write_bytes(agent)
+    note = vault.read(cfg, "30-Resources/Topic.md")
+    assert note["maintained_by"] == "agent"
+    new = agent.decode() + "More.\r\n"
+    vault.replace(cfg, "30-Resources/Topic.md", new, note["hash"])
+    assert path.read_bytes() == new.encode()
+
+
+def test_non_utf8_note_is_invalid(cfg):
+    (cfg.vault_dir / "30-Resources").mkdir(parents=True)
+    (cfg.vault_dir / "30-Resources/Bad.md").write_bytes(b"\xff\xfe bad")
+    with pytest.raises(ToolError, match="not UTF-8") as e:
+        vault.read(cfg, "30-Resources/Bad.md")
+    assert e.value.code == INVALID
+
+
+def test_h1_ends_the_learned_section(cfg):
+    put(cfg, "20-Areas/A.md", "# A\n## Learned\n- one\n# B\ntext\n")
+    h = vault.read(cfg, "20-Areas/A.md")["hash"]
+    vault.append_learned(cfg, "20-Areas/A.md", "two", h)
+    assert (cfg.vault_dir / "20-Areas/A.md").read_text() == "# A\n## Learned\n- one\n- two\n# B\ntext\n"
+
+
+def test_append_and_replace_are_journaled(cfg):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    agent = "---\nmaintained_by: agent\n---\n# Topic\n"
+    put(cfg, "30-Resources/Topic.md", agent)
+    vault.append_learned(cfg, "30-Resources/AI.md", "x", vault.read(cfg, "30-Resources/AI.md")["hash"])
+    vault.replace(
+        cfg, "30-Resources/Topic.md", agent + "More.\n", vault.read(cfg, "30-Resources/Topic.md")["hash"]
+    )
+    assert cfg.pending_file.read_text().splitlines() == ["30-Resources/AI.md", "30-Resources/Topic.md"]
+
+
+def test_conflict_leaves_journal_untouched(cfg):
+    put(cfg, "30-Resources/AI.md", "v1\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    put(cfg, "30-Resources/AI.md", "v2\n")
+    with pytest.raises(ToolError):
+        vault.append_learned(cfg, "30-Resources/AI.md", "x", h)
+    with pytest.raises(ToolError):
+        vault.replace(cfg, "30-Resources/AI.md", "---\nmaintained_by: agent\n---\n", h)
+    assert not cfg.pending_file.exists()
+
+
+def test_written_files_are_group_writable(cfg):
+    vault.create(cfg, "Sources/a.md", "a\n")
+    assert stat.S_IMODE((cfg.vault_dir / "Sources/a.md").stat().st_mode) == 0o660
