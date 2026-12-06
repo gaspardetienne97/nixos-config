@@ -372,8 +372,11 @@ def test_run_cli_maps_tool_error(capsys):
 
 ```bash
 cd modules/second-brain/tools
-nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux; in p.python3.withPackages (ps: with ps; [ pytest requests trafilatura readability-lxml lxml-html-clean pymupdf pyyaml youtube-transcript-api ])' nixpkgs#git -c python -m pytest -q
+PYTHONDONTWRITEBYTECODE=1 nix shell nixpkgs#git -c nix shell --impure --expr 'let p = (builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux; in p.python3.withPackages (ps: with ps; [ pytest requests trafilatura readability-lxml lxml-html-clean pymupdf pyyaml youtube-transcript-api ])' -c python -m pytest -q -p no:cacheprovider
 ```
+
+(`--expr` makes every further argument an attribute of that expression, so
+git comes from an outer `nix shell`.)
 
 Expected: `2 passed`. (faster-whisper is left out of the dev shell on purpose:
 it is imported lazily and heavy to fetch.) Later tasks say "run the tests"
@@ -1772,7 +1775,10 @@ and add `- <YYYY-MM-DD HH:MM> capture <title>` to `_meta/log.md` (both with
 
 ## 6. Commit and reply
 
-`vault-commit "Capture: <title>"` → `{commit, files}`. Reply:
+`vault-commit "Capture: <title>"` → `{commit, files}`. If `commit` is null,
+nothing of yours was left to commit (another capture's commit already
+included it): say so and omit the `undo` line. `vault-undo` may answer
+`already_undone: true`; tell the owner it was already undone. Reply:
 
 ```
 Saved **<title>**
@@ -1923,9 +1929,12 @@ let
     settings = {
       SB_VAULT_DIR = cfg.vaultDir;
       SB_STATE_DIR = stateDir;
-      # Same model as Hermes' voice-note STT, so they share one download.
+      # Downloaded (~480 MB) on first use into <state>/whisper-models,
+      # separate from Hermes' own voice-note STT cache.
       SB_WHISPER_MODEL = "small";
-      SB_WHISPER_MAX_SECONDS = "7200";
+      # CPU-only: `small`/int8 runs near real time, so cap at 45 min of
+      # caption-less audio (memory ~1 GB at the cap).
+      SB_WHISPER_MAX_SECONDS = "2700";
     };
   };
 in
@@ -2081,6 +2090,26 @@ in
       # /vault (backups, Nextcloud data, ...) becomes an empty read-only
       # tmpfs; only the vault is mounted back, writable, with the folders the
       # agent must never touch mounted read-only on top.
+      # No local/LAN/tailnet services for the agent (SSRF via redirects, and
+      # its terminal tool has curl). DNS is Tailscale MagicDNS on this host
+      # (/etc/resolv.conf: 100.100.100.100 and fd7a:115c:a1e0::53), which sit
+      # inside the denied CGNAT/ULA ranges, so they are allowed explicitly.
+      # Phase 3's SearXNG on 127.0.0.1 will need its own allow entry.
+      IPAddressAllow = [
+        "100.100.100.100/32"
+        "fd7a:115c:a1e0::53/128"
+      ];
+      IPAddressDeny = [
+        "127.0.0.0/8"
+        "::1/128"
+        "10.0.0.0/8"
+        "172.16.0.0/12"
+        "192.168.0.0/16"
+        "169.254.0.0/16"
+        "100.64.0.0/10"
+        "fc00::/7"
+        "fe80::/10"
+      ];
       TemporaryFileSystem = [ "/vault:ro" ];
       BindPaths = [ cfg.vaultDir ];
       BindReadOnlyPaths = map (d: "-${cfg.vaultDir}/${d}") [
@@ -2312,6 +2341,11 @@ is lost):
    - "Change the remote base directory": `Obsidian`.
    - Check: "Check connectivity" succeeds. Then **Sync** once (pull).
    - Auto sync: every 1 minute; sync on save: on.
+   - **Conflict handling: pick the option that keeps both versions (or
+     merges), never "keep newer/larger".** The agent's hash check only sees
+     edits that already reached the server; an offline phone edit to a note
+     the agent appended to meanwhile is a conflict Remotely Save resolves, and
+     git cannot recover a side that never reached the server.
 3. **Mac** (when wanted): Nextcloud desktop client, log in, sync only the
    `Obsidian` folder; open it as a vault in Obsidian.
 4. **Syncthing on the phone:** remove the "Obsidian" folder share, then
@@ -2363,11 +2397,18 @@ Run from Telegram on the phone; record results in the PR / commit message.
 | 3 | A video without captions (≤ 15 min) | Transcribed by Whisper (slow on CPU; may take minutes) |
 | 4 | A PDF file | Source note from the PDF text |
 | 5 | A voice note with a thought | Line under `## Quick Captures` in today's daily note |
+| 5b | Before opening Obsidian on the phone today, send a thought; then open Obsidian (the daily-notes plugin creates today's note locally) and let Remotely Save sync | The thought is in today's note on the phone after sync; if Remotely Save kept the phone's empty copy, the next thought self-heals it (reply shows `healed`) |
 | 6 | `undo <hash>` from test 1 | Source note and the `## Learned` bullet disappear on the phone within ~1 min |
 | 7 | Conflict: open a related note on the phone, start typing; send a link that relates to it | Agent hits exit 4, re-reads, still appends; your typing is kept |
 | 8 | Ask "what have I saved about backups?" | Answer cites [[Sources/…]] |
 | 9 | From a different Telegram account, message the bot | No reply |
 | 10 | Server: `sudo -u hermes git --git-dir=/var/lib/hermes/second-brain/vault.git log --format='%an %s' | head` | Hermes / Devices commits interleaved as expected |
+
+For test 3 also check: the audio formats resolve (yt-dlp needs deno, which
+the tools package puts on PATH), the Whisper model downloads into
+`/var/lib/hermes/second-brain/whisper-models`, and no `yt-dlp`/`ffmpeg`
+process is left running afterwards (`pgrep -a yt-dlp`; yt-dlp runs in its
+own session, so a Hermes tool timeout does not kill it).
 
 If test 3 fails with exit 3 (bot check on audio download), add
 `python3Packages.bgutil-ytdlp-pot-provider` per the design doc and repeat.
