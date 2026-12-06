@@ -181,10 +181,23 @@ def test_api_prefers_english(monkeypatch):
     assert youtube.api_transcript(VID) == ([youtube.Cue(0.0, "hi")], "en")
 
 
-def test_api_without_english_takes_the_original_manual_first(monkeypatch):
-    api = _api_listing(FakeTranscript("fr", True), FakeTranscript("de", False))
-    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", api)
-    assert youtube.api_transcript(VID) == ([youtube.Cue(0.0, "spoken in de")], "de")
+@pytest.mark.parametrize(
+    ("transcripts", "picked"),
+    [
+        # A French video: the generated track tells us the spoken language.
+        ((FakeTranscript("es", False), FakeTranscript("fr", True)), ("fr", True)),
+        ((FakeTranscript("es", False), FakeTranscript("fr", False), FakeTranscript("fr", True)), ("fr", False)),
+        # No generated track: the original is unknown, any manual one will do.
+        ((FakeTranscript("de", False), FakeTranscript("es", False)), ("de", False)),
+    ],
+)
+def test_api_without_english_prefers_the_spoken_language(monkeypatch, transcripts, picked):
+    fetched = []
+    for t in transcripts:
+        t.fetch = (lambda t=t, f=t.fetch: fetched.append((t.language_code, t.is_generated)) or f())
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _api_listing(*transcripts))
+    _, lang = youtube.api_transcript(VID)
+    assert fetched == [picked] and lang == picked[0]
 
 
 def test_api_without_english_takes_the_generated_original(monkeypatch):
@@ -206,6 +219,11 @@ def test_api_with_no_transcripts_at_all_returns_none(monkeypatch):
         ({"subtitles": {"fr": [], "en-GB": []}, "automatic_captions": {"en": []}}, "en-GB"),
         ({"subtitles": {"live_chat": [], "fr": []}, "automatic_captions": {"en": []}}, "fr"),
         ({"automatic_captions": {"en": [], "fr": [], "fr-orig": []}}, "fr-orig"),  # not the machine translation
+        # A French video: a third-language manual track loses to the original auto captions...
+        ({"subtitles": {"es": []}, "automatic_captions": {"en": [], "fr-orig": []}}, "fr-orig"),
+        # ...but a manual track in the spoken language beats them.
+        ({"subtitles": {"es": [], "fr": []}, "automatic_captions": {"en": [], "fr-orig": []}}, "fr"),
+        ({"subtitles": {"es": []}, "automatic_captions": {"en": []}}, "es"),  # original unknown
         ({"automatic_captions": {"de": [], "en": []}}, "en"),
         ({"subtitles": {"live_chat": []}, "automatic_captions": {"de": []}}, None),
         ({}, None),
@@ -367,6 +385,16 @@ def test_prefers_the_transcript_api(monkeypatch, cfg):
     assert got["meta"]["caption_language"] == "fr"
     assert got["text"] == "## Intro\n\n[00:00] so so from the api"  # not rolling: nothing dropped
     assert got["meta"]["chapters"] == [{"start": 0.0, "title": "Intro"}]
+
+
+def test_meta_chapters_match_the_headings(monkeypatch, cfg):
+    cues = [youtube.Cue(0.0, "a"), youtube.Cue(10.0, "b")]
+    chapters = [{"start_time": 10, "title": ""}, {"start_time": 0, "title": " Intro\n"}]
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: (cues, "en"))
+    monkeypatch.setattr(youtube, "run_ytdlp", lambda *a: json.dumps({"title": "T", "chapters": chapters}))
+    got = youtube.extract_video(WATCH, cfg)
+    assert got["meta"]["chapters"] == [{"start": 0.0, "title": "Intro"}, {"start": 10.0, "title": "Chapter 2"}]
+    assert got["text"] == "## Intro\n\n[00:00] a\n\n## Chapter 2\n\n[00:10] b"
 
 
 def test_ytdlp_gets_only_the_canonical_url_after_double_dash(monkeypatch, cfg):

@@ -77,6 +77,14 @@ def _stamp(seconds: float) -> str:
     return f"[{h}:{m:02d}:{s:02d}]" if h else f"[{m:02d}:{s:02d}]"
 
 
+def named_chapters(chapters: list[Chapter]) -> list[Chapter]:
+    """In order, titles on one line, untitled ones called "Chapter N"."""
+    return [
+        Chapter(c.start, " ".join(c.title.split()) or f"Chapter {i}")
+        for i, c in enumerate(sorted(chapters, key=lambda c: c.start), 1)
+    ]
+
+
 def captions_to_text(cues: list[Cue], chapters: list[Chapter] | None = None, *, rolling: bool) -> str:
     """Readable transcript: chapter headings inlined, and a paragraph per
     minute, each prefixed with its [mm:ss] so notes can cite the moment.
@@ -85,10 +93,7 @@ def captions_to_text(cues: list[Cue], chapters: list[Chapter] | None = None, *, 
     transcript API, Whisper) don't repeat themselves, and de-duplicating them
     would drop genuinely repeated words ("so so", "I ... I").
     """
-    pending = [
-        Chapter(c.start, " ".join(c.title.split()) or f"Chapter {i}")
-        for i, c in enumerate(sorted(chapters or [], key=lambda c: c.start), 1)
-    ]
+    pending = named_chapters(chapters or [])
     pieces = merge_rolling(cues) if rolling else [(c.start, c.text.split()) for c in cues if c.text.split()]
     parts: list[str] = []
     line: list[str] = []

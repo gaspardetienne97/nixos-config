@@ -38,7 +38,7 @@ from youtube_transcript_api._errors import (
     YouTubeRequestFailed,
 )
 
-from .captions import Chapter, Cue, captions_to_text, parse_srt
+from .captions import Chapter, Cue, captions_to_text, named_chapters, parse_srt
 from .common import INVALID, RATE_LIMITED, Config, ToolError
 
 LANGS = ["en", "en-US", "en-GB"]
@@ -102,6 +102,18 @@ def run_ytdlp(*args: str) -> str:
     return stdout
 
 
+def _spoken_language_track(listing: Any) -> Any | None:
+    """Without English: a manual track in the spoken language (the generated
+    track's), then the generated one, then any manual track. Never a
+    machine translation (the listing has none)."""
+    tracks = list(listing)
+    generated = [t for t in tracks if t.is_generated]
+    manual = [t for t in tracks if not t.is_generated]
+    spoken = _primary(generated[0].language_code) if generated else None
+    same = [t for t in manual if _primary(t.language_code) == spoken]
+    return next(iter(same + generated + manual), None)
+
+
 def api_transcript(vid: str) -> Transcript | None:
     """English if there is any, else the original language; None when the API
     has nothing (yt-dlp may still).
@@ -114,8 +126,7 @@ def api_transcript(vid: str) -> Transcript | None:
         try:
             chosen = listing.find_transcript(LANGS)
         except NoTranscriptFound:
-            # Manual before generated; never a machine translation.
-            chosen = next(iter(sorted(listing, key=lambda t: t.is_generated)), None)
+            chosen = _spoken_language_track(listing)
             if chosen is None:
                 return None
         got = chosen.fetch()
@@ -144,18 +155,25 @@ def api_transcript(vid: str) -> Transcript | None:
     return (cues, chosen.language_code) if cues else None
 
 
+def _primary(code: str) -> str:
+    """"fr" for fr, fr-CA and fr-orig."""
+    return code.split("-", 1)[0].lower()
+
+
 def _pick_lang(info: dict[str, Any]) -> str | None:
-    """Manual English, manual anything, original-language auto, auto English."""
+    """Manual English; else a manual track in the spoken language (the one
+    the `-orig` auto track is in), the original auto captions, any manual
+    track; else auto English."""
     manual = [k for k in info.get("subtitles") or {} if _LANG.fullmatch(k) and k != "all"]
     auto = [k for k in info.get("automatic_captions") or {} if _LANG.fullmatch(k) and k != "all"]
     for lang in LANGS:
         if lang in manual:
             return lang
+    orig = next((k for k in auto if k.endswith("-orig")), None)
+    if orig:
+        return next((k for k in manual if _primary(k) == _primary(orig)), orig)
     if manual:
         return manual[0]
-    for lang in auto:
-        if lang.endswith("-orig"):
-            return lang
     for lang in LANGS:
         if lang in auto:
             return lang
@@ -229,9 +247,10 @@ def extract_video(url: str, cfg: Config) -> dict[str, Any]:
         if not got:
             got, captions, rolling = _whisper(url, tmp, cfg, info), f"whisper-{cfg.whisper_model}", False
     cues, language = got
-    chapters = [
-        Chapter(float(c.get("start_time") or 0), c.get("title") or "") for c in info.get("chapters") or []
-    ]
+    # Named once, so meta.chapters and the text's headings agree.
+    chapters = named_chapters(
+        [Chapter(float(c.get("start_time") or 0), c.get("title") or "") for c in info.get("chapters") or []]
+    )
     text = captions_to_text(cues, chapters, rolling=rolling)
     if not text.strip():
         raise ToolError("video has no speech to transcribe")
