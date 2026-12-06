@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from urllib3.util import parse_url
 
 INVALID = 2
 RATE_LIMITED = 3
@@ -87,14 +88,6 @@ class Fetched:
     final_url: str
     encoding: str | None
 
-    def text(self) -> str:
-        if self.encoding:
-            try:
-                return self.body.decode(self.encoding, errors="replace")
-            except LookupError:  # bogus charset from the server
-                pass
-        return self.body.decode("utf-8", errors="replace")
-
 
 def _declared_encoding(content_type: str, requests_encoding: str | None) -> str | None:
     """Trust requests' encoding only when the server declared a charset.
@@ -114,24 +107,58 @@ def strip_cache_prefix(name: str) -> str:
     return _CACHE_PREFIX.sub("", name, count=1)
 
 
-def _require_public(url: str) -> None:
-    """Refuse anything but http(s) to globally routable addresses.
+# Global by IANA's registry, but they reach IPv4 space we must check ourselves.
+_IPV6_EMBEDDING_IPV4 = (
+    ipaddress.ip_network("::/96"),  # IPv4-compatible (deprecated)
+    ipaddress.ip_network("64:ff9b::/96"),  # NAT64
+)
+
+_REDIRECTS = requests.sessions.SessionRedirectMixin()
+
+
+def _connect_target(url: str) -> tuple[str, str, int]:
+    """(the URL requests will send, the host it will connect to, the port).
+
+    Parsers disagree on odd URLs: urlsplit reads http://127.0.0.1\\@evil.example/
+    as host evil.example, requests sends it to 127.0.0.1. So check the host of
+    the URL requests prepares, and refuse URLs the two parsers read differently.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ToolError(f"only http(s) URLs can be fetched: {url}", code=INVALID)
+    if "\\" in parts.netloc:
+        raise ToolError(f"bad URL (backslash in the host part): {url}", code=INVALID)
+    try:
+        prepared = requests.Request("GET", url).prepare().url
+        target = parse_url(prepared)
+        port = target.port or (443 if target.scheme == "https" else 80)
+    except (requests.RequestException, ValueError) as err:  # urllib3 parse errors are ValueErrors
+        raise ToolError(f"bad URL: {url}: {err}", code=INVALID) from err
+    host = (target.host or "").strip("[]").lower()
+    if not host:
+        raise ToolError(f"bad URL (no host): {url}", code=INVALID)
+    if host not in _host_spellings(parts.hostname or ""):
+        raise ToolError(f"bad URL (ambiguous host): {url}", code=INVALID)
+    return prepared, host, port
+
+
+def _host_spellings(hostname: str) -> set[str]:
+    spellings = {hostname.lower()}
+    try:  # requests sends international names as punycode
+        spellings.add(requests.PreparedRequest._get_idna_encoded_host(hostname).lower())
+    except (UnicodeError, requests.RequestException):
+        pass
+    return spellings
+
+
+def _require_public(host: str, port: int) -> None:
+    """Refuse hosts that resolve to anything but globally routable addresses.
 
     The server hosts admin UIs and databases on loopback, the LAN and the
     tailnet; a link (or a redirect) must not reach them. Every address the
     host resolves to must be global. DNS rebinding between this check and
     the connection is out of scope (the unit's IPAddressDeny backs this up).
     """
-    parts = urlsplit(url)
-    if parts.scheme.lower() not in ("http", "https"):
-        raise ToolError(f"only http(s) URLs can be fetched: {url}", code=INVALID)
-    host = parts.hostname
-    try:
-        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-    except ValueError as err:
-        raise ToolError(f"bad URL: {url}: {err}", code=INVALID) from err
-    if not host:
-        raise ToolError(f"bad URL (no host): {url}", code=INVALID)
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as err:
@@ -140,7 +167,11 @@ def _require_public(url: str) -> None:
         addr = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
         if addr.version == 6 and addr.ipv4_mapped:
             addr = addr.ipv4_mapped
-        if not addr.is_global or addr.is_multicast:  # 224/4 counts as "global"
+        if (
+            not addr.is_global
+            or addr.is_multicast  # 224/4 counts as "global"
+            or any(addr in net for net in _IPV6_EMBEDDING_IPV4)
+        ):
             raise ToolError(f"refusing to fetch a private or local address: {host}", code=INVALID)
     if not infos:
         raise ToolError(f"fetch failed: {host} has no addresses")
@@ -149,19 +180,21 @@ def _require_public(url: str) -> None:
 def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
     """One request, following up to MAX_REDIRECTS redirects by hand, each hop checked."""
     for _ in range(MAX_REDIRECTS + 1):
-        _require_public(url)
+        prepared, host, port = _connect_target(url)
+        _require_public(host, port)
         resp = requests.request(
             method,
-            url,
+            prepared,
             headers={"User-Agent": USER_AGENT, "Accept-Language": "en;q=1.0, *;q=0.5"},
             timeout=HTTP_TIMEOUT,
             allow_redirects=False,
             **kwargs,
         )
-        if not resp.is_redirect:
+        location = _REDIRECTS.get_redirect_target(resp)  # None unless a redirect
+        if not location:
             return resp
         resp.close()
-        url = urljoin(url, resp.headers["Location"])
+        url = urljoin(prepared, location)
     raise ToolError(f"too many redirects (more than {MAX_REDIRECTS})")
 
 

@@ -5,8 +5,8 @@ import pytest
 
 from second_brain.common import (
     INVALID,
-    Fetched,
     ToolError,
+    _connect_target,
     _declared_encoding,
     config,
     content_type,
@@ -63,23 +63,6 @@ def test_run_cli_extra_cannot_overwrite_error(capsys):
     with pytest.raises(SystemExit):
         run_cli(fail)
     assert json.loads(capsys.readouterr().out)["error"] == "real message"
-
-
-def test_fetched_text_defaults_to_utf8():
-    f = Fetched(body="café".encode(), content_type="text/html", final_url="u", encoding=None)
-    assert f.text() == "café"
-
-
-def test_fetched_text_bogus_encoding_falls_back_to_utf8():
-    f = Fetched(body="café".encode(), content_type="text/html", final_url="u", encoding="x-bogus")
-    assert f.text() == "café"
-
-
-def test_fetched_text_honours_declared_latin1():
-    f = Fetched(
-        body="café".encode("latin-1"), content_type="text/html", final_url="u", encoding="iso-8859-1"
-    )
-    assert f.text() == "café"
 
 
 @pytest.mark.parametrize(
@@ -150,6 +133,8 @@ def test_redirect_to_loopback_is_refused(web):
         "http://0.0.0.0/",
         "http://[::ffff:127.0.0.1]/",
         "http://224.0.0.1/",
+        "http://[::7f00:1]/",  # IPv4-compatible
+        "http://[64:ff9b::a00:5]/",  # NAT64 to 10.0.0.5
     ],
 )
 def test_non_global_ip_literals_are_refused(web, url):
@@ -225,3 +210,66 @@ def test_is_url(source, expected):
 def test_strip_cache_prefix():
     assert strip_cache_prefix("doc_0123456789ab_notes.md") == "notes.md"
     assert strip_cache_prefix("doc_notes.md") == "doc_notes.md"
+
+
+# --- the host requests will actually connect to --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "target"),
+    [
+        ("HTTPS://Ex.COM/a", ("https://ex.com/a", "ex.com", 443)),
+        ("http://[::1]:8080/x", ("http://[::1]:8080/x", "::1", 8080)),
+        ("https://bücher.example/a", ("https://xn--bcher-kva.example/a", "xn--bcher-kva.example", 443)),
+        ("http://a@b@evil.example/", ("http://a%40b@evil.example/", "evil.example", 80)),
+    ],
+)
+def test_connect_target(url, target):
+    assert _connect_target(url) == target
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1\\@evil.example/",  # urlsplit: evil.example; requests: 127.0.0.1
+        "http://evil.example\\.127.0.0.1/",
+        "http:///nohost",
+    ],
+)
+def test_connect_target_refuses_ambiguous_hosts(url):
+    with pytest.raises(ToolError) as err:
+        _connect_target(url)
+    assert err.value.code == INVALID
+
+
+def test_backslash_userinfo_is_refused_before_any_request(web):
+    web.host("evil.example", "93.184.216.34")
+    with pytest.raises(ToolError) as err:
+        fetch("http://127.0.0.1\\@evil.example/")
+    assert err.value.code == INVALID
+    assert web.requests == []
+
+
+def test_backslash_userinfo_in_a_redirect_is_refused(web):
+    web.host("example.com", "93.184.216.34")
+    web.host("evil.example", "93.184.216.34")
+    web.redirect("https://example.com/a", "http://127.0.0.1\\@evil.example/")
+    with pytest.raises(ToolError) as err:
+        fetch("https://example.com/a")
+    assert err.value.code == INVALID
+    assert web.requests == [("GET", "https://example.com/a")]
+
+
+def test_the_prepared_url_is_what_gets_sent(web):
+    web.host("ex.com", "93.184.216.34")
+    web.page("https://ex.com/a%20b", b"ok")
+    assert fetch("HTTPS://Ex.COM/a b").body == b"ok"
+    assert web.requests == [("GET", "https://ex.com/a%20b")]
+
+
+def test_redirect_location_is_decoded_like_requests_does(web):
+    web.host("example.com", "93.184.216.34")
+    # HTTP headers arrive latin-1 decoded; the server meant UTF-8 "/café".
+    web.redirect("https://example.com/a", "/café".encode().decode("latin-1"))
+    web.page("https://example.com/caf%C3%A9", b"ok")
+    assert fetch("https://example.com/a").body == b"ok"
