@@ -1,15 +1,22 @@
+import json
+import multiprocessing
+import subprocess
+
 import pytest
 
 from second_brain import history, vault
 from second_brain.common import CONFLICT, INVALID, ToolError
+
+NOTHING = {"commit": None, "device_commit": None, "device_commit_after": None, "files": []}
 
 
 def log(cfg):
     return history.git(cfg, "log", "--format=%an|%s").stdout.splitlines()
 
 
-def inflight(cfg):
-    return cfg.pending_file.with_suffix(".inflight")
+def changed(cfg, rev):
+    out = history.git(cfg, "diff-tree", "-r", "--root", "--no-commit-id", "--name-only", "-z", rev).stdout
+    return [p for p in out.split("\0") if p]
 
 
 def tracked(cfg, rev="HEAD"):
@@ -23,21 +30,51 @@ def put(cfg, rel, text):
     path.write_text(text)
 
 
+def entry(cfg, rel, text):
+    """A journal line, as vault.write records it."""
+    return json.dumps({"path": rel, "post": history.store_blob(cfg, text)}) + "\n"
+
+
+def journals(cfg):
+    names = ("pending-paths", "pending-paths.claim", "pending-paths.inflight")
+    return [n for n in names if (cfg.state_dir / n).exists()]
+
+
+def root(cfg):
+    return history.git(cfg, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
+
+
+# init
+
+
 def test_init_is_idempotent_and_keeps_git_out_of_the_vault(cfg):
     (cfg.vault_dir / "Welcome.md").write_text("hi\n")
     assert history.init(cfg) == {"created": True}
     assert history.init(cfg) == {"created": False}
     assert not (cfg.vault_dir / ".git").exists()
-    assert log(cfg) == ["Hermes|Vault before agent v2"]
+    assert log(cfg) == ["Snapshot|Vault before agent v2"]
 
 
 def test_init_starts_with_an_empty_journal(cfg):
     cfg.state_dir.mkdir()
-    cfg.pending_file.write_text("Sources/a.md\n")
-    inflight(cfg).write_text("Sources/b.md\n")
+    for name in ("pending-paths", "pending-paths.claim", "pending-paths.inflight"):
+        (cfg.state_dir / name).write_text('{"path": "Sources/a.md", "post": "0"}\n')
     history.init(cfg)
-    assert not cfg.pending_file.exists()
-    assert not inflight(cfg).exists()
+    assert journals(cfg) == []
+
+
+def test_init_finishes_a_half_done_setup(cfg):
+    (cfg.vault_dir / "Welcome.md").write_text("hi\n")
+    cfg.state_dir.mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(cfg.git_dir)], check=True)
+    assert history.init(cfg) == {"created": True}
+    assert log(cfg) == ["Snapshot|Vault before agent v2"]
+    assert tracked(cfg) == ["Welcome.md"]
+    assert history.git(cfg, "config", "core.worktree").stdout.strip() == str(cfg.vault_dir)
+    assert (cfg.git_dir / "info/exclude").exists()
+
+
+# commit
 
 
 def test_commit_separates_device_edits_from_agent_writes(cfg):
@@ -48,60 +85,96 @@ def test_commit_separates_device_edits_from_agent_writes(cfg):
     out = history.commit(cfg, "Capture: A")
     assert out["files"] == ["Sources/a.md"]
     assert out["device_commit"]
+    assert out["device_commit_after"] is None
     assert log(cfg)[:2] == ["Hermes|Capture: A", "Devices|Edits from devices"]
-    assert not cfg.pending_file.exists()
-    assert not inflight(cfg).exists()
+    assert journals(cfg) == []
     assert cfg.scan_request.exists()
 
 
 def test_commit_with_nothing_to_do(cfg):
     history.init(cfg)
-    assert history.commit(cfg, "noop") == {"commit": None, "device_commit": None, "files": []}
+    assert history.commit(cfg, "noop") == NOTHING
     assert not cfg.scan_request.exists()
 
 
 def test_journaled_paths_are_literal_not_globs(cfg):
     history.init(cfg)
-    put(cfg, "Sources/a?.md", "agent\n")
     put(cfg, "Sources/ab.md", "phone\n")
-    cfg.pending_file.write_text("Sources/a?.md\n")
+    vault.write(cfg, "Sources/a?.md", "agent\n")
     out = history.commit(cfg, "Capture")
     assert out["files"] == ["Sources/a?.md"]
-    assert history.git(cfg, "show", "--name-only", "--format=", out["device_commit"]).stdout.split() == [
-        "Sources/ab.md"
-    ]
+    assert changed(cfg, out["device_commit"]) == ["Sources/ab.md"]
+    assert out["device_commit_after"] is None
 
 
 def test_journal_lines_split_only_on_newlines(cfg):
     history.init(cfg)
-    rel = "Sources/a\u2028b\x85c.md"
+    rel = "Sources/a b\x85c.md"
     vault.create(cfg, rel, "agent\n")
     out = history.commit(cfg, "Capture")
     assert out["files"] == [rel]
     assert out["device_commit"] is None
 
 
-def test_journaled_note_deleted_before_commit_does_not_block(cfg):
+def test_owner_edit_before_the_agent_write_survives_undo(cfg):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    history.init(cfg)
+    put(cfg, "30-Resources/AI.md", "# AI\nphone line\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "agent line", h)
+    sha = history.commit(cfg, "Capture")["commit"]
+    assert log(cfg)[:2] == ["Hermes|Capture", "Devices|Edits from devices"]
+    history.undo(cfg, sha)
+    assert (cfg.vault_dir / "30-Resources/AI.md").read_text() == "# AI\nphone line\n"
+
+
+def test_owner_edit_after_the_agent_write_is_never_lost(cfg):
+    note = cfg.vault_dir / "30-Resources/AI.md"
+    put(cfg, "30-Resources/AI.md", "# AI\n\nintro\n")
+    history.init(cfg)
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "agent line", h)
+    agent_text = note.read_text()
+    note.write_text(agent_text.replace("intro", "intro edited on the phone"))
+    out = history.commit(cfg, "Capture")
+    assert out["device_commit_after"]
+    assert log(cfg)[:2] == ["Devices|Edits from devices", "Hermes|Capture"]
+    assert history.git(cfg, "show", f"{out['commit']}:30-Resources/AI.md").stdout == agent_text
+    try:
+        history.undo(cfg, out["commit"])
+    except ToolError as err:
+        assert err.code == CONFLICT
+    else:
+        assert "agent line" not in note.read_text()
+    assert "intro edited on the phone" in note.read_text()
+
+
+def test_agent_note_deleted_on_the_phone_before_commit(cfg):
     history.init(cfg)
     vault.create(cfg, "Sources/a.md", "agent\n")
     (cfg.vault_dir / "Sources/a.md").unlink()
-    assert history.commit(cfg, "Capture") == {"commit": None, "device_commit": None, "files": []}
-    assert not cfg.pending_file.exists()
-    assert not inflight(cfg).exists()
+    out = history.commit(cfg, "Capture")
+    assert out["files"] == ["Sources/a.md"]
+    assert "Sources/a.md" in tracked(cfg, out["commit"])
+    assert changed(cfg, out["device_commit_after"]) == ["Sources/a.md"]
+    assert "Sources/a.md" not in tracked(cfg)
+    assert journals(cfg) == []
 
 
-def test_journaled_note_renamed_on_the_phone_before_commit(cfg):
+def test_agent_note_renamed_on_the_phone_before_commit(cfg):
     history.init(cfg)
     vault.create(cfg, "Sources/a.md", "agent\n")
     (cfg.vault_dir / "Sources/a.md").rename(cfg.vault_dir / "Sources/b.md")
     vault.create(cfg, "Sources/c.md", "agent\n")
     out = history.commit(cfg, "Capture")
-    assert out["files"] == ["Sources/c.md"]
-    assert out["device_commit"]
-    assert "Sources/b.md" in tracked(cfg)
+    assert out["files"] == ["Sources/a.md", "Sources/c.md"]
+    # The new name is a device file; the old one goes away after the agent commit.
+    assert changed(cfg, out["device_commit"]) == ["Sources/b.md"]
+    assert changed(cfg, out["device_commit_after"]) == ["Sources/a.md"]
+    assert tracked(cfg) == ["Sources/b.md", "Sources/c.md"]
 
 
-def test_tracked_journaled_note_deleted_on_the_phone_is_an_agent_deletion(cfg):
+def test_tracked_note_deleted_on_the_phone_after_the_agent_write(cfg):
     put(cfg, "30-Resources/AI.md", "# AI\n")
     history.init(cfg)
     h = vault.read(cfg, "30-Resources/AI.md")["hash"]
@@ -110,7 +183,30 @@ def test_tracked_journaled_note_deleted_on_the_phone_is_an_agent_deletion(cfg):
     out = history.commit(cfg, "Capture")
     assert out["files"] == ["30-Resources/AI.md"]
     assert out["device_commit"] is None
+    assert changed(cfg, out["device_commit_after"]) == ["30-Resources/AI.md"]
     assert "30-Resources/AI.md" not in tracked(cfg)
+
+
+def test_last_write_to_a_path_wins(cfg):
+    history.init(cfg)
+    vault.write(cfg, "Sources/a.md", "first\n")
+    vault.write(cfg, "Sources/a.md", "second\n")
+    out = history.commit(cfg, "Capture")
+    assert history.git(cfg, "show", f"{out['commit']}:Sources/a.md").stdout == "second\n"
+    assert out["device_commit"] is None and out["device_commit_after"] is None
+
+
+def test_garbled_journal_lines_are_skipped(cfg):
+    history.init(cfg)
+    put(cfg, "Sources/a.md", "agent\n")
+    cfg.pending_file.write_text(
+        "Sources/old-format.md\n"
+        '{"path": "Sources/x.md"}\n'
+        '{"path": "../x.md", "post": "%s"}\n' % ("0" * 40) + entry(cfg, "Sources/a.md", "agent\n") + '{"pa'
+    )
+    out = history.commit(cfg, "Capture")
+    assert out["files"] == ["Sources/a.md"]
+    assert journals(cfg) == []
 
 
 def test_journal_of_a_crashed_commit_is_committed_next_time(cfg, monkeypatch):
@@ -123,26 +219,97 @@ def test_journal_of_a_crashed_commit_is_committed_next_time(cfg, monkeypatch):
     monkeypatch.setattr(history, "_commit_device_edits", boom)
     with pytest.raises(ToolError, match="disk full"):
         history.commit(cfg, "Capture: A")
-    assert not cfg.pending_file.exists()
-    assert inflight(cfg).read_text() == "Sources/a.md\n"
+    assert journals(cfg) == ["pending-paths.inflight"]
     monkeypatch.undo()
 
     vault.create(cfg, "Sources/b.md", "agent\n")
     out = history.commit(cfg, "Capture: B")
     assert out["files"] == ["Sources/a.md", "Sources/b.md"]
     assert out["device_commit"] is None
-    assert not cfg.pending_file.exists()
-    assert not inflight(cfg).exists()
+    assert journals(cfg) == []
 
 
-def test_leftover_inflight_is_merged_not_overwritten(cfg):
+def test_claimed_and_inflight_journals_are_merged(cfg):
     history.init(cfg)
-    put(cfg, "Sources/a.md", "agent\n")
-    inflight(cfg).write_text("Sources/a.md\n")
-    vault.create(cfg, "Sources/b.md", "agent\n")
+    for rel in ("Sources/a.md", "Sources/b.md"):
+        put(cfg, rel, "agent\n")
+    (cfg.state_dir / "pending-paths.claim").write_text(entry(cfg, "Sources/a.md", "agent\n"))
+    (cfg.state_dir / "pending-paths.inflight").write_text(entry(cfg, "Sources/b.md", "agent\n"))
+    vault.create(cfg, "Sources/c.md", "agent\n")
     out = history.commit(cfg, "Capture")
-    assert out["files"] == ["Sources/a.md", "Sources/b.md"]
-    assert out["device_commit"] is None
+    assert out["files"] == ["Sources/a.md", "Sources/b.md", "Sources/c.md"]
+    assert out["device_commit"] is None and out["device_commit_after"] is None
+    assert journals(cfg) == []
+
+
+def test_stale_index_lock_does_not_block_commits(cfg):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    (cfg.git_dir / "index.lock").write_text("")
+    assert history.commit(cfg, "Capture")["files"] == ["Sources/a.md"]
+
+
+def test_half_staged_index_of_a_crashed_commit_is_reset(cfg):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    # A commit killed after staging the agent's bytes, before committing them:
+    post = json.loads(cfg.pending_file.read_text())["post"]
+    history.git(cfg, "update-index", "-z", "--index-info", input=f"100644 {post}\tSources/a.md\0")
+    put(cfg, "30-Resources/AI.md", "# AI\nphone\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "x", h)  # snapshots AI.md as Devices
+    assert changed(cfg, "HEAD") == ["30-Resources/AI.md"]
+    out = history.commit(cfg, "Capture")
+    assert out["files"] == ["30-Resources/AI.md", "Sources/a.md"]
+
+
+def test_interrupted_revert_is_aborted_before_the_next_commit(cfg):
+    note = cfg.vault_dir / "30-Resources/AI.md"
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    history.init(cfg)
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "agent line", h)
+    sha = history.commit(cfg, "Capture")["commit"]
+    note.write_text("# AI\n\n## Learned\n- agent line, edited on the phone\n")
+    history.commit(cfg, "unused")
+    # A crash between a conflicting revert and its --abort:
+    assert history.git(cfg, "revert", "--no-commit", sha, check=False).returncode != 0
+    assert "<<<<<<<" in note.read_text()
+    assert history.commit(cfg, "next") == NOTHING
+    assert not (cfg.git_dir / "REVERT_HEAD").exists()
+    assert note.read_text() == "# AI\n\n## Learned\n- agent line, edited on the phone\n"
+    assert "<<<<<<<" not in history.git(cfg, "log", "-p").stdout
+
+
+def _writer(cfg, tag, n):
+    for k in range(n):
+        if tag != "committer":
+            vault.create(cfg, f"Sources/{tag}-{k}.md", f"{tag} {k}\n")
+        history.commit(cfg, f"Capture {tag}-{k}")
+
+
+def test_concurrent_writes_and_commits_keep_authorship(cfg):
+    history.init(cfg)
+    ctx = multiprocessing.get_context("fork")
+    procs = [ctx.Process(target=_writer, args=(cfg, tag, 5)) for tag in ("p", "q", "committer")]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(120)
+    assert [p.exitcode for p in procs] == [0, 0, 0]
+    history.commit(cfg, "final")
+    by_author: dict[str, set[str]] = {"Hermes": set(), "Devices": set(), "Snapshot": set()}
+    for sha in history.git(cfg, "rev-list", "HEAD").stdout.split():
+        author = history.git(cfg, "log", "-1", "--format=%an", sha).stdout.strip()
+        by_author[author].update(changed(cfg, sha))
+    expected = {f"Sources/{t}-{k}.md" for t in ("p", "q") for k in range(5)}
+    assert by_author["Hermes"] == expected
+    assert by_author["Devices"] == set()
+    assert journals(cfg) == []
+
+
+# undo
 
 
 def test_undo_reverts_an_agent_commit(cfg):
@@ -152,6 +319,30 @@ def test_undo_reverts_an_agent_commit(cfg):
     out = history.undo(cfg, sha)
     assert not (cfg.vault_dir / "Sources/a.md").exists()
     assert out["files"] == ["Sources/a.md"]
+    assert out["already_undone"] is False
+    assert log(cfg)[0] == 'Hermes|Revert "Capture: A"'
+
+
+def test_undo_of_an_undo_redoes(cfg):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    sha = history.commit(cfg, "Capture: A")["commit"]
+    revert = history.undo(cfg, sha)["commit"]
+    history.undo(cfg, revert)
+    assert (cfg.vault_dir / "Sources/a.md").read_text() == "agent\n"
+
+
+def test_undo_twice_reports_already_undone(cfg):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    sha = history.commit(cfg, "Capture: A")["commit"]
+    history.undo(cfg, sha)
+    before = log(cfg)
+    out = history.undo(cfg, sha)
+    assert out["already_undone"] is True
+    assert out["commit"] is None
+    assert log(cfg) == before
+    assert not (cfg.git_dir / "REVERT_HEAD").exists()
 
 
 def test_undo_refuses_device_commits(cfg):
@@ -159,8 +350,26 @@ def test_undo_refuses_device_commits(cfg):
     history.init(cfg)
     (cfg.vault_dir / "Mine.md").write_text("v2\n")
     device = history.commit(cfg, "unused")["device_commit"]
-    with pytest.raises(ToolError, match="not made by the agent"):
+    with pytest.raises(ToolError, match="not an agent commit") as e:
         history.undo(cfg, device)
+    assert e.value.code == INVALID
+
+
+def test_undo_refuses_unmarked_commits(cfg):
+    history.init(cfg)
+    history.git(cfg, "commit", "-q", "--allow-empty", "-m", "made by hand as Hermes")
+    with pytest.raises(ToolError, match="not an agent commit"):
+        history.undo(cfg, history.git(cfg, "rev-parse", "HEAD").stdout.strip())
+
+
+def test_undo_refuses_the_initial_snapshot(cfg):
+    (cfg.vault_dir / "Welcome.md").write_text("hi\n")
+    history.init(cfg)
+    with pytest.raises(ToolError, match="cannot be undone") as e:
+        history.undo(cfg, root(cfg))
+    assert e.value.code == INVALID
+    assert (cfg.vault_dir / "Welcome.md").read_text() == "hi\n"
+    assert len(log(cfg)) == 1
 
 
 def test_undo_conflict_is_reported_and_aborted(cfg):
@@ -175,6 +384,7 @@ def test_undo_conflict_is_reported_and_aborted(cfg):
     with pytest.raises(ToolError) as e:
         history.undo(cfg, sha)
     assert e.value.code == CONFLICT
+    assert e.value.extra["device_commit"]
     assert "edited on the phone" in note.read_text()
     assert not (cfg.git_dir / "REVERT_HEAD").exists()
 
@@ -195,16 +405,16 @@ def test_undo_first_commits_pending_agent_writes_as_the_agent(cfg):
         "Hermes|Agent writes before undo",
         "Devices|Edits from devices",
     ]
-    assert history.git(cfg, "show", "--name-only", "--format=", out["pending_commit"]).stdout.split() == [
-        "Sources/b.md"
-    ]
-    assert not cfg.pending_file.exists()
+    assert changed(cfg, out["pending_commit"]) == ["Sources/b.md"]
+    assert journals(cfg) == []
     assert history.commit(cfg, "noop")["commit"] is None
     history.undo(cfg, out["pending_commit"])  # the earlier pending write is undoable
     assert not (cfg.vault_dir / "Sources/b.md").exists()
 
 
-@pytest.mark.parametrize("rev", ["--output=OUT", "-p", "HEAD", "main", "abc", "a" * 41, "ABCDEF12", "abcd~1"])
+@pytest.mark.parametrize(
+    "rev", ["--output=OUT", "-p", "HEAD", "main", "abcdef", "a" * 41, "ABCDEF12", "abcdef1~1", "abcdef1\n"]
+)
 def test_undo_accepts_only_commit_hashes(cfg, tmp_path, rev):
     history.init(cfg)
     out = tmp_path / "written-by-git"

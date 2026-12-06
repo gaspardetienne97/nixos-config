@@ -1,8 +1,9 @@
+import json
 import stat
 
 import pytest
 
-from second_brain import vault
+from second_brain import history, vault
 from second_brain.common import CONFLICT, INVALID, ToolError
 
 
@@ -10,6 +11,14 @@ def put(cfg, rel, text):
     path = cfg.vault_dir / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+
+
+def journal(cfg):
+    return [json.loads(ln) for ln in cfg.pending_file.read_text().split("\n") if ln]
+
+
+def journaled(cfg):
+    return [e["path"] for e in journal(cfg)]
 
 
 @pytest.mark.parametrize(
@@ -111,7 +120,7 @@ def test_replace_only_agent_maintained_notes(cfg):
 def test_writes_are_journaled_for_the_next_commit(cfg):
     vault.create(cfg, "Sources/a.md", "a\n")
     vault.create(cfg, "Sources/b.md", "b\n")
-    assert cfg.pending_file.read_text().splitlines() == ["Sources/a.md", "Sources/b.md"]
+    assert journaled(cfg) == ["Sources/a.md", "Sources/b.md"]
 
 
 def test_search_ranks_filename_matches_and_skips_hidden(cfg):
@@ -161,7 +170,7 @@ def test_exclusive_write_creates_and_cleans_up(cfg):
     vault.write(cfg, "Sources/new.md", "n\n", exclusive=True)
     assert (cfg.vault_dir / "Sources/new.md").read_text() == "n\n"
     assert not list((cfg.vault_dir / "Sources").glob(".sb-tmp-*"))
-    assert cfg.pending_file.read_text().splitlines() == ["Sources/new.md"]
+    assert journaled(cfg) == ["Sources/new.md"]
 
 
 def test_seed_meta_keeps_existing_files(cfg):
@@ -227,7 +236,7 @@ def test_append_and_replace_are_journaled(cfg):
     vault.replace(
         cfg, "30-Resources/Topic.md", agent + "More.\n", vault.read(cfg, "30-Resources/Topic.md")["hash"]
     )
-    assert cfg.pending_file.read_text().splitlines() == ["30-Resources/AI.md", "30-Resources/Topic.md"]
+    assert journaled(cfg) == ["30-Resources/AI.md", "30-Resources/Topic.md"]
 
 
 def test_conflict_leaves_journal_untouched(cfg):
@@ -244,3 +253,47 @@ def test_conflict_leaves_journal_untouched(cfg):
 def test_written_files_are_group_writable(cfg):
     vault.create(cfg, "Sources/a.md", "a\n")
     assert stat.S_IMODE((cfg.vault_dir / "Sources/a.md").stat().st_mode) == 0o660
+
+
+def test_journal_records_the_exact_bytes_written(cfg):
+    text = "crlf\r\nand   unicode\n"
+    vault.create(cfg, "Sources/a b.md", text)
+    [entry] = journal(cfg)
+    assert entry["path"] == "Sources/a b.md"
+    assert " " not in cfg.pending_file.read_text()  # one entry per line, whatever the path
+    blob = history.git(cfg, "cat-file", "blob", entry["post"]).stdout
+    assert blob == text
+
+
+def test_owner_edit_is_snapshotted_before_the_agent_writes(cfg):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    history.init(cfg)
+    put(cfg, "30-Resources/AI.md", "# AI\nfrom the phone\n")
+    put(cfg, "Sources/other.md", "also from the phone, committed later\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "agent line", h)
+    assert history.git(cfg, "log", "--format=%an|%s").stdout.splitlines() == [
+        "Devices|Edits from devices",
+        "Snapshot|Vault before agent v2",
+    ]
+    assert history.git(cfg, "show", "--name-only", "--format=", "HEAD").stdout == "30-Resources/AI.md\n"
+    head = history.git(cfg, "show", "HEAD:30-Resources/AI.md").stdout
+    assert head == "# AI\nfrom the phone\n"
+
+
+def test_write_waits_for_the_vault_lock(cfg, monkeypatch):
+    import fcntl
+    import os
+
+    monkeypatch.setattr(history, "LOCK_TIMEOUT", 0.5)
+    cfg.state_dir.mkdir()
+    fd = os.open(cfg.state_dir / "vault.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        with pytest.raises(ToolError, match="vault is busy") as e:
+            vault.create(cfg, "Sources/a.md", "a\n")
+        assert e.value.code == 1
+    finally:
+        os.close(fd)
+    assert not (cfg.vault_dir / "Sources/a.md").exists()
+    vault.create(cfg, "Sources/a.md", "a\n")

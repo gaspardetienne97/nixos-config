@@ -1,25 +1,45 @@
 """Git history for the vault. The git directory lives in the agent's state
 dir (core.worktree = the vault), so nothing git-related reaches Nextcloud.
 
-Commits are split by author: edits that arrived from devices since the last
-commit ("Devices") and the agent's journaled writes ("Hermes"). Only agent
-commits can be undone.
+Commits are split by author:
+- "Snapshot": the vault as it was when the history started (never undone);
+- "Devices": whatever changed on the owner's devices;
+- "Hermes": the agent's writes, exactly the bytes it wrote (recorded as blobs
+  at write time), marked with an `Sb-Agent:` trailer. Only these can be undone.
+
+Before the agent overwrites a note, the note's current state is committed as
+Devices, so an owner's edit never ends up inside an agent commit; an edit that
+lands after the agent's write is committed as Devices after the agent commit,
+so undoing the agent commit conflicts instead of erasing it.
+
+Every mutation (vault writes, commit, undo, init) holds one exclusive lock.
 """
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import re
 import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .common import CONFLICT, INVALID, Config, ToolError
 
 AGENT_NAME, AGENT_EMAIL = "Hermes", "hermes@localhost"
 DEVICES = "Devices <devices@localhost>"
-HASH = re.compile(r"[0-9a-f]{4,40}")  # undo takes hashes only: no refs, no options
+SNAPSHOT = "Snapshot <snapshot@localhost>"
+DEVICE_MESSAGE = "Edits from devices"
+MARKER = "Sb-Agent"  # trailer on agent commits: "capture" or "undo"
+HASH = re.compile(r"[0-9a-f]{7,40}")  # undo takes hashes only: no refs, no options
+OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+LOCK_TIMEOUT = 60.0
+LOCK_POLL = 0.2
 EXCLUDES = [
     ".obsidian/workspace*.json",
     ".sb-tmp-*",
@@ -29,8 +49,14 @@ EXCLUDES = [
     "_remotely-save-metadata-on-remote.json",
 ]
 
+# Lock files this process holds -> nesting depth (commit() calls init(), ...).
+_held: dict[Path, int] = {}
+os.register_at_fork(after_in_child=_held.clear)
 
-def git(cfg: Config, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+
+def git(
+    cfg: Config, *args: str, check: bool = True, input: str | None = None
+) -> subprocess.CompletedProcess[str]:
     cmd = [
         "git",
         "--literal-pathspecs",  # journaled paths are file names, never globs
@@ -43,10 +69,76 @@ def git(cfg: Config, *args: str, check: bool = True) -> subprocess.CompletedProc
         *args,
     ]  # fmt: skip
     # cwd = the vault root, so pathspecs and output paths are vault-relative.
-    res = subprocess.run(cmd, capture_output=True, text=True, cwd=cfg.vault_dir)
+    # Bytes, decoded by hand: text mode would turn "\r\n" (and a lone "\r") into "\n".
+    raw = subprocess.run(
+        cmd,
+        capture_output=True,
+        input=None if input is None else input.encode("utf-8", "surrogateescape"),
+        cwd=cfg.vault_dir,
+    )
+    res = subprocess.CompletedProcess(
+        raw.args,
+        raw.returncode,
+        raw.stdout.decode("utf-8", "surrogateescape"),
+        raw.stderr.decode("utf-8", "surrogateescape"),
+    )
     if check and res.returncode != 0:
         raise ToolError(f"git {args[0]} failed: {res.stderr.strip()[-500:]}")
     return res
+
+
+@contextmanager
+def locked(cfg: Config) -> Iterator[None]:
+    """Hold the vault lock (reentrant within a process); recover on first entry."""
+    path = cfg.state_dir / "vault.lock"
+    if path in _held:
+        _held[path] += 1
+        try:
+            yield
+        finally:
+            _held[path] -= 1
+        return
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o660)
+    try:
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ToolError("vault is busy; retry in a minute") from None
+                time.sleep(LOCK_POLL)
+        _held[path] = 1
+        try:
+            _recover(cfg)
+            yield
+        finally:
+            del _held[path]
+    finally:
+        os.close(fd)  # releases the flock
+
+
+def _recover(cfg: Config) -> None:
+    """Undo what a killed git or tool left behind. Safe: we hold the lock, and
+    nothing else runs git on this repository."""
+    if not (cfg.git_dir / "HEAD").exists():
+        return
+    for lock in [*cfg.git_dir.glob("*.lock"), *cfg.git_dir.glob("refs/heads/*.lock")]:
+        lock.unlink(missing_ok=True)
+    if (cfg.git_dir / "REVERT_HEAD").exists() or (cfg.git_dir / "sequencer").exists():
+        # A crash between a conflicting revert and its abort: drop the
+        # conflict markers before anything commits them.
+        git(cfg, "revert", "--abort", check=False)
+        if (cfg.git_dir / "REVERT_HEAD").exists() or (cfg.git_dir / "sequencer").exists():
+            raise ToolError("an interrupted undo could not be cleaned up; ask the owner to check the vault")
+    if _has_head(cfg):
+        git(cfg, "reset", "-q")  # index = HEAD: nothing half-staged gets committed
+
+
+def _has_head(cfg: Config) -> bool:
+    return git(cfg, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0
 
 
 def _inflight(cfg: Config) -> Path:
@@ -60,21 +152,28 @@ def _claimed(cfg: Config) -> Path:
 
 
 def init(cfg: Config) -> dict[str, Any]:
-    if (cfg.git_dir / "HEAD").exists():
-        return {"created": False}
-    cfg.state_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["git", "init", "-q", "--bare", "-b", "main", str(cfg.git_dir)], check=True, capture_output=True
-    )
-    git(cfg, "config", "core.bare", "false")
-    git(cfg, "config", "core.worktree", str(cfg.vault_dir))
-    (cfg.git_dir / "info").mkdir(exist_ok=True)
-    (cfg.git_dir / "info" / "exclude").write_text("\n".join(EXCLUDES) + "\n")
-    git(cfg, "add", "-A")
-    git(cfg, "commit", "-q", "--allow-empty", "-m", "Vault before agent v2")
-    for journal in (cfg.pending_file, _claimed(cfg), _inflight(cfg)):
-        journal.unlink(missing_ok=True)
-    return {"created": True}
+    """Start the history with a snapshot of the vault; finishes a half-done init."""
+    with locked(cfg):
+        if _has_head(cfg):
+            return {"created": False}
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(cfg.git_dir)], check=True, capture_output=True
+        )
+        git(cfg, "symbolic-ref", "HEAD", "refs/heads/main")  # unborn: just names the branch
+        git(cfg, "config", "core.bare", "false")
+        git(cfg, "config", "core.worktree", str(cfg.vault_dir))
+        (cfg.git_dir / "info").mkdir(exist_ok=True)
+        (cfg.git_dir / "info" / "exclude").write_text("\n".join(EXCLUDES) + "\n")
+        git(cfg, "add", "-A")
+        git(cfg, "commit", "-q", "--allow-empty", f"--author={SNAPSHOT}", "-m", "Vault before agent v2")
+        for journal in (cfg.pending_file, _claimed(cfg), _inflight(cfg)):
+            journal.unlink(missing_ok=True)
+        return {"created": True}
+
+
+def store_blob(cfg: Config, text: str) -> str:
+    """Store `text` (UTF-8, as vault.write writes it) as a blob; return its id."""
+    return git(cfg, "hash-object", "-w", "--stdin", input=text).stdout.strip()
 
 
 def _staged(cfg: Config) -> bool:
@@ -90,9 +189,28 @@ def _files(cfg: Config, rev: str) -> list[str]:
     return [f for f in out.split("\0") if f]
 
 
+def _commit_devices(cfg: Config) -> str | None:
+    if not _staged(cfg):
+        return None
+    git(cfg, "commit", "-q", f"--author={DEVICES}", "-m", DEVICE_MESSAGE)
+    return _head(cfg)
+
+
+def snapshot_path(cfg: Config, rel: str) -> str | None:
+    """Before the agent writes `rel`: commit its current state if it differs
+    from HEAD (edited, deleted or new on a device), as Devices."""
+    with locked(cfg):
+        init(cfg)
+        tracked = bool(git(cfg, "ls-files", "-z", "--", rel).stdout)
+        if not (tracked or os.path.lexists(cfg.vault_dir / rel)):
+            return None
+        git(cfg, "add", "-A", "--", rel)
+        return _commit_devices(cfg)
+
+
 def _absorb(src: Path, dst: Path) -> None:
     """Append journal `src` to `dst`, then remove `src`."""
-    text = src.read_text(encoding="utf-8")
+    text = src.read_text(encoding="utf-8", errors="replace")
     if text and not text.endswith("\n"):  # a write cut short; keep lines apart
         text += "\n"
     with dst.open("a", encoding="utf-8") as f:
@@ -100,12 +218,41 @@ def _absorb(src: Path, dst: Path) -> None:
     src.unlink()
 
 
-def _claim_journal(cfg: Config) -> list[str]:
-    """Take the journal away from the writers and merge it into the inflight one.
+def _sane(rel: str) -> bool:
+    p = PurePosixPath(rel)
+    return (
+        bool(rel)
+        and str(p) == rel
+        and not p.is_absolute()
+        and "\0" not in rel
+        and all(part not in (".", "..") and part.lower() != ".git" for part in p.parts)
+    )
 
-    The rename is atomic, so a write journaled meanwhile lands in a fresh
-    journal for the next commit. The inflight journal outlives a failed
-    commit and is committed next time.
+
+def _parse_journal(cfg: Config, text: str) -> dict[str, str]:
+    """{path: blob of the agent's last write}; unreadable lines are skipped."""
+    entries: dict[str, str] = {}
+    for line in text.split("\n"):  # not splitlines(): JSON keeps "\n" out of a line
+        try:
+            item = json.loads(line)
+            rel, post = item["path"], item["post"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if isinstance(rel, str) and isinstance(post, str) and OID.fullmatch(post) and _sane(rel):
+            entries.pop(rel, None)
+            entries[rel] = post
+    if entries:  # a missing blob would fail every commit from now on
+        out = git(cfg, "cat-file", "--batch-check", input="".join(f"{p}\n" for p in entries.values()))
+        missing = {ln.split()[0] for ln in out.stdout.splitlines() if ln.endswith(" missing")}
+        entries = {rel: post for rel, post in entries.items() if post not in missing}
+    return entries
+
+
+def _claim_journal(cfg: Config) -> dict[str, str]:
+    """Take the journal from the writers and merge it into the inflight one.
+
+    The inflight journal outlives a failed commit and is committed next time;
+    the .claim step makes the merge safe against a crash.
     """
     claimed, inflight = _claimed(cfg), _inflight(cfg)
     if claimed.exists():  # a crash between the rename and the merge
@@ -117,34 +264,18 @@ def _claim_journal(cfg: Config) -> list[str]:
     else:
         _absorb(claimed, inflight)
     if not inflight.exists():
-        return []
-    # Only "\n" ends a line: splitlines() would also split on \x85, \u2028, ...
-    return sorted({ln for ln in inflight.read_text(encoding="utf-8").split("\n") if ln})
-
-
-def _stageable(cfg: Config, paths: list[str]) -> list[str]:
-    """Paths `git add -A --` accepts: present on disk, or tracked (deleted since).
-
-    A note the agent wrote and a device renamed or deleted before any commit
-    is neither; git would refuse the whole add.
-    """
-    if not paths:
-        return []
-    out = git(cfg, "ls-files", "-z", "--", *paths).stdout
-    tracked = set(out.split("\0"))
-    return [
-        p for p in paths if p in tracked or (cfg.vault_dir / p).is_file() or (cfg.vault_dir / p).is_symlink()
-    ]
+        return {}
+    return _parse_journal(cfg, inflight.read_text(encoding="utf-8", errors="replace"))
 
 
 def _commit_device_edits(cfg: Config, exclude: list[str]) -> str | None:
     git(cfg, "add", "-A")
     if exclude:
-        git(cfg, "reset", "-q", "--", *exclude)
-    if not _staged(cfg):
-        return None
-    git(cfg, "commit", "-q", f"--author={DEVICES}", "-m", "Edits from devices")
-    return _head(cfg)
+        git(
+            cfg, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul",
+            input="".join(f"{p}\0" for p in exclude),
+        )  # fmt: skip
+    return _commit_devices(cfg)
 
 
 def request_scan(cfg: Config) -> None:
@@ -153,56 +284,85 @@ def request_scan(cfg: Config) -> None:
     cfg.scan_request.write_text(datetime.now().isoformat() + "\n")
 
 
-def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None]:
-    """Commit device edits ("Devices"), then the journaled agent writes ("Hermes").
-
-    Returns (agent commit, device commit), each None when there was nothing.
-    """
-    init(cfg)
-    pending = _stageable(cfg, _claim_journal(cfg))
-    device = _commit_device_edits(cfg, pending)
-    agent = None
-    if pending:
-        git(cfg, "add", "-A", "--", *pending)
-        if _staged(cfg):
-            git(cfg, "commit", "-q", "-m", message)
-            agent = _head(cfg)
-    _inflight(cfg).unlink(missing_ok=True)
-    if agent or device:
-        request_scan(cfg)
-    return agent, device
+def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None, str | None]:
+    """Commit device edits, then the agent's journaled writes, then whatever
+    devices changed after those writes. Returns (agent, devices, devices after)."""
+    with locked(cfg):
+        init(cfg)
+        entries = _claim_journal(cfg)
+        paths = sorted(entries)
+        before = _commit_device_edits(cfg, paths)
+        agent = None
+        if paths:
+            # Stage the agent's bytes, not the disk: the owner may have edited since.
+            info = "".join(f"100644 {entries[p]}\t{p}\0" for p in paths)
+            git(cfg, "update-index", "-z", "--index-info", input=info)
+            if _staged(cfg):
+                git(cfg, "commit", "-q", "-m", message, "--trailer", f"{MARKER}: capture")
+                agent = _head(cfg)
+        after = _commit_device_edits(cfg, [])
+        _inflight(cfg).unlink(missing_ok=True)
+        if agent or before or after:
+            request_scan(cfg)
+        return agent, before, after
 
 
 def commit(cfg: Config, message: str) -> dict[str, Any]:
-    agent, device = _commit_pending(cfg, message)
-    return {"commit": agent, "device_commit": device, "files": _files(cfg, agent) if agent else []}
+    agent, before, after = _commit_pending(cfg, message)
+    return {
+        "commit": agent,
+        "device_commit": before,
+        "device_commit_after": after,
+        "files": _files(cfg, agent) if agent else [],
+    }
 
 
 def undo(cfg: Config, rev: str) -> dict[str, Any]:
     if not HASH.fullmatch(rev):
         raise ToolError(f"not a commit hash: {rev!r}", code=INVALID)
-    init(cfg)
-    author = git(cfg, "log", "-1", "--format=%ae", "--end-of-options", rev, check=False)
-    if author.returncode != 0:
-        raise ToolError(f"unknown commit {rev}", code=INVALID)
-    if author.stdout.strip() != AGENT_EMAIL:
-        raise ToolError(f"{rev} was not made by the agent; only agent commits can be undone", code=INVALID)
-    # Uncommitted agent writes would otherwise land in the device commit and
-    # could never be undone.
-    pending, device = _commit_pending(cfg, "Agent writes before undo")
-    if git(cfg, "revert", "--no-edit", "--end-of-options", rev, check=False).returncode != 0:
-        git(cfg, "revert", "--abort", check=False)
-        raise ToolError(
-            f"cannot undo {rev}: a later edit changed the same lines; fix it by hand in Obsidian",
-            code=CONFLICT,
-            pending_commit=pending,
-            device_commit=device,
-        )
-    request_scan(cfg)
-    return {
-        "reverted": rev,
-        "commit": _head(cfg),
-        "files": _files(cfg, "HEAD"),
-        "pending_commit": pending,
-        "device_commit": device,
-    }
+    with locked(cfg):
+        init(cfg)
+        res = git(cfg, "rev-parse", "--verify", "-q", "--end-of-options", f"{rev}^{{commit}}", check=False)
+        if res.returncode != 0:
+            raise ToolError(f"unknown commit {rev}", code=INVALID)
+        full = res.stdout.strip()
+        if len(git(cfg, "rev-list", "--parents", "-n1", "--end-of-options", full).stdout.split()) != 2:
+            raise ToolError(f"{rev} cannot be undone (initial snapshot or merge)", code=INVALID)
+        author = git(cfg, "log", "-1", "--format=%ae", "--end-of-options", full).stdout.strip()
+        marks = git(
+            cfg, "log", "-1", f"--format=%(trailers:key={MARKER},valueonly)", "--end-of-options", full
+        ).stdout.split()
+        if author != AGENT_EMAIL or not {"capture", "undo"} & set(marks):
+            raise ToolError(
+                f"{rev} is not an agent commit; only the agent's own commits can be undone", code=INVALID
+            )
+        # Uncommitted agent writes would otherwise end up in a Devices commit.
+        pending, before, after = _commit_pending(cfg, "Agent writes before undo")
+        extra = {"pending_commit": pending, "device_commit": before, "device_commit_after": after}
+        res = git(cfg, "revert", "--no-commit", "--end-of-options", full, check=False)
+        if res.returncode != 0:
+            conflicted = (cfg.git_dir / "REVERT_HEAD").exists() or bool(git(cfg, "ls-files", "-u").stdout)
+            git(cfg, "revert", "--abort", check=False)
+            if conflicted:
+                raise ToolError(
+                    f"cannot undo {rev}: a later edit changed the same lines; fix it by hand in Obsidian",
+                    code=CONFLICT,
+                    **extra,
+                )
+            raise ToolError(f"cannot undo {rev}: {res.stderr.strip()[-500:]}", **extra)
+        if not _staged(cfg):
+            git(cfg, "revert", "--quit", check=False)
+            return {"reverted": full, "commit": None, "files": [], "already_undone": True, **extra}
+        subject = git(cfg, "log", "-1", "--format=%s", "--end-of-options", full).stdout.strip()
+        git(
+            cfg, "commit", "-q", "-m", f'Revert "{subject}"\n\nThis reverts commit {full}.',
+            "--trailer", f"{MARKER}: undo",
+        )  # fmt: skip
+        request_scan(cfg)
+        return {
+            "reverted": full,
+            "commit": _head(cfg),
+            "files": _files(cfg, "HEAD"),
+            "already_undone": False,
+            **extra,
+        }

@@ -1,21 +1,41 @@
 """Vault access: a write policy, compare-and-swap, atomic writes.
 
-Paths are vault-relative POSIX strings. Every successful write is recorded in
-the pending-paths journal; vault-commit turns the journal into one commit.
+Paths are vault-relative POSIX strings. Every mutation holds the vault lock
+(history.locked) from its compare-and-swap check to its journal entry. Every
+successful write is recorded in the pending-paths journal as a JSON line
+{"path": ..., "post": <git blob of the exact bytes written>}; vault-commit
+turns the journal into one agent commit.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import json
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
+from . import history
 from .common import CONFLICT, INVALID, Config, ToolError
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _locked(fn: F) -> F:
+    """Run `fn(cfg, ...)` under the vault lock."""
+
+    @functools.wraps(fn)
+    def wrapper(cfg: Config, *args: Any, **kwargs: Any) -> Any:
+        with history.locked(cfg):
+            return fn(cfg, *args, **kwargs)
+
+    return wrapper  # type: ignore[return-value]
 
 # Everything else (Templates/, 40-Archive/, .obsidian/, root notes, 00-Inbox/)
 # is read-only to the agent. The Hermes unit also mounts .obsidian, Templates
@@ -121,13 +141,19 @@ def _check_hash(cfg: Config, rel: str, expected: str) -> str | None:
     return text
 
 
+@_locked
 def write(cfg: Config, rel: str, text: str, exclusive: bool = False) -> dict[str, Any]:
     """Atomic write (temp file + rename in the same directory), then journal.
 
     With `exclusive`, the temp file is published with link(2), which fails if
     the path exists, so a note that appeared since the caller checked is never
     clobbered.
+
+    The note's current state is committed first if a device changed it, so
+    the next agent commit holds only the agent's change.
     """
+    history.snapshot_path(cfg, rel)
+    post = history.store_blob(cfg, text)
     path = cfg.vault_dir / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".sb-tmp-", suffix=".md", dir=path.parent)
@@ -146,12 +172,12 @@ def write(cfg: Config, rel: str, text: str, exclusive: bool = False) -> dict[str
             os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)  # gone after replace; the extra name after link
-    cfg.state_dir.mkdir(parents=True, exist_ok=True)
     with cfg.pending_file.open("a", encoding="utf-8") as f:
-        f.write(rel + "\n")
+        f.write(json.dumps({"path": rel, "post": post}) + "\n")  # ASCII: one line per entry
     return {"path": rel, "hash": digest(text)}
 
 
+@_locked
 def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
     rel = normalize(rel)
     _check_writable(rel)
@@ -182,6 +208,7 @@ def insert_under_heading(text: str, heading: str, line: str) -> str:
     return nl.join(lines) + nl
 
 
+@_locked
 def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[str, Any]:
     rel = normalize(rel)
     _check_writable(rel)
@@ -197,6 +224,7 @@ def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[st
     return write(cfg, rel, insert_under_heading(text, LEARNED, line))
 
 
+@_locked
 def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
     rel = normalize(rel)
     _check_writable(rel)
@@ -210,6 +238,7 @@ def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
     return write(cfg, rel, text)
 
 
+@_locked
 def seed_meta(cfg: Config) -> list[str]:
     created = []
     for rel, text in META_SEED.items():
