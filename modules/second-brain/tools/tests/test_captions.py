@@ -30,8 +30,13 @@ def test_parse_srt_strips_tags_and_times():
 
 
 def test_rolling_lines_are_said_once():
-    text = captions_to_text(parse_srt(ROLLING))
-    assert text == "so today we are going to talk about sourdough starters and why they fail"
+    text = captions_to_text(parse_srt(ROLLING), rolling=True)
+    assert text == "[00:00] so today we are going to talk about sourdough starters and why they fail"
+
+
+def test_non_rolling_cues_keep_repeated_words():
+    cues = [Cue(0, "so"), Cue(1, "so I think"), Cue(2, "I agree")]
+    assert captions_to_text(cues, rolling=False) == "[00:00] so so I think I agree"
 
 
 def test_exact_repeat_adds_nothing():
@@ -52,9 +57,27 @@ def test_genuine_repetition_after_new_words_is_kept():
 def test_chapters_become_headings():
     cues = [Cue(0, "intro words"), Cue(10, "first topic"), Cue(20, "second topic")]
     chapters = [Chapter(0, "Intro"), Chapter(15, "Deep dive")]
-    assert captions_to_text(cues, chapters) == (
-        "## Intro\n\nintro words first topic\n\n## Deep dive\n\nsecond topic"
+    assert captions_to_text(cues, chapters, rolling=False) == (
+        "## Intro\n\n[00:00] intro words first topic\n\n## Deep dive\n\n[00:20] second topic"
     )
+
+
+def test_a_paragraph_per_minute_with_timestamps():
+    cues = [Cue(0, "a"), Cue(30, "b"), Cue(61, "c"), Cue(100, "d"), Cue(125, "e"), Cue(3700, "f"), Cue(3719, "g")]
+    assert captions_to_text(cues, rolling=False) == "[00:00] a b\n\n[01:01] c d\n\n[02:05] e\n\n[1:01:40] f g"
+
+
+def test_minute_boundaries_count_from_chapter_starts_too():
+    cues = [Cue(10, "a"), Cue(20, "b"), Cue(59, "c"), Cue(61, "d")]
+    assert captions_to_text(cues, [Chapter(15, "Two")], rolling=False) == (
+        "[00:10] a\n\n## Two\n\n[00:20] b c\n\n[01:01] d"
+    )
+
+
+def test_untitled_chapters_get_numbered():
+    cues = [Cue(0, "a"), Cue(10, "b")]
+    chapters = [Chapter(5, "  "), Chapter(0, "Start")]
+    assert captions_to_text(cues, chapters, rolling=False) == "## Start\n\n[00:00] a\n\n## Chapter 2\n\n[00:10] b"
 
 
 def test_crlf_and_html_entities():

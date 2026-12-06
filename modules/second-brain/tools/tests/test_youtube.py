@@ -1,7 +1,10 @@
 import json
+import signal
 import subprocess
 import sys
+import types
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 import requests
@@ -11,6 +14,10 @@ from second_brain.common import INVALID, RATE_LIMITED, ToolError
 
 VID = "fE0W9UGzZzk"
 WATCH = f"https://www.youtube.com/watch?v={VID}"
+SRT = "1\n00:00:01,000 --> 00:00:02,000\nhello world\n"
+
+
+# --- video IDs ---------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -42,20 +49,67 @@ def test_bad_video_id_is_invalid(url):
     assert e.value.code == INVALID
 
 
+# --- youtube-transcript-api ---------------------------------------------------
+
+
+class FakeTranscript:
+    def __init__(self, code, generated, *texts):
+        self.language_code, self.is_generated = code, generated
+        self.texts = texts or (f"spoken in {code}",)
+
+    def fetch(self):
+        snippets = [types.SimpleNamespace(start=float(i), text=t) for i, t in enumerate(self.texts)]
+        return types.SimpleNamespace(snippets=snippets, language_code=self.language_code)
+
+
+class FakeList:
+    def __init__(self, *transcripts):
+        self.transcripts = transcripts
+
+    def __iter__(self):  # like the library: manual ones first
+        return iter(sorted(self.transcripts, key=lambda t: t.is_generated))
+
+    def find_transcript(self, codes):
+        for code in codes:
+            for t in self:
+                if t.language_code == code:
+                    return t
+        raise youtube.NoTranscriptFound(VID, codes, self)
+
+
+def _api_listing(*transcripts):
+    class Api:
+        def list(self, vid):
+            assert vid == VID
+            return FakeList(*transcripts)
+
+    return Api
+
+
 def _api_raising(err):
     class Api:
-        def fetch(self, vid, languages):
+        def list(self, vid):
             raise err
 
     return Api
 
 
-@pytest.mark.parametrize(
-    "err",
-    [youtube.IpBlocked(VID), youtube.RequestBlocked(VID), youtube.PoTokenRequired(VID)],
-)
+def _transcript_raising(err):
+    t = FakeTranscript("en", True)
+    t.fetch = lambda: (_ for _ in ()).throw(err)
+    return _api_listing(t)
+
+
+@pytest.mark.parametrize("err", [youtube.IpBlocked(VID), youtube.RequestBlocked(VID)])
 def test_transcript_api_block_means_rate_limited(monkeypatch, err):
     monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _api_raising(err))
+    with pytest.raises(ToolError) as e:
+        youtube.api_transcript(VID)
+    assert e.value.code == RATE_LIMITED
+
+
+def test_blocked_transcript_download_means_rate_limited(monkeypatch):
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _transcript_raising(youtube.IpBlocked(VID)))
     with pytest.raises(ToolError) as e:
         youtube.api_transcript(VID)
     assert e.value.code == RATE_LIMITED
@@ -73,7 +127,11 @@ def test_transcript_api_http_429_means_rate_limited(monkeypatch):
     "err",
     [
         youtube.TranscriptsDisabled(VID),
+        youtube.PoTokenRequired(VID),  # yt-dlp can still get the captions
         youtube.YouTubeRequestFailed(VID, requests.HTTPError("500 Server Error: Internal Server Error for url: x")),
+        youtube.YouTubeRequestFailed(
+            VID, requests.HTTPError("500 Server Error: Internal Server Error for url: https://x/api/timedtext?n=429")
+        ),
         requests.ConnectionError("connection reset"),
     ],
 )
@@ -82,12 +140,26 @@ def test_missing_or_failed_transcript_returns_none(monkeypatch, err):
     assert youtube.api_transcript(VID) is None
 
 
+def test_po_token_on_the_transcript_download_falls_back(monkeypatch):
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _transcript_raising(youtube.PoTokenRequired(VID)))
+    assert youtube.api_transcript(VID) is None
+
+
+def test_bot_check_reported_as_unplayable_means_rate_limited(monkeypatch):
+    err = youtube.VideoUnplayable(VID, "Sign in to confirm you’re not a bot", [])
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _api_raising(err))
+    with pytest.raises(ToolError) as e:
+        youtube.api_transcript(VID)
+    assert e.value.code == RATE_LIMITED
+
+
 @pytest.mark.parametrize(
     ("err", "words"),
     [
         (youtube.VideoUnavailable(VID), "unavailable"),
         (youtube.AgeRestricted(VID), "age-restricted"),
         (youtube.VideoUnplayable(VID, "Private video", []), "Private video"),
+        (youtube.VideoUnplayable(VID, None, []), "unplayable"),
     ],
 )
 def test_unwatchable_video_fails_without_calling_ytdlp(monkeypatch, cfg, err, words):
@@ -103,25 +175,91 @@ def test_unwatchable_video_fails_without_calling_ytdlp(monkeypatch, cfg, err, wo
     assert words in str(e.value)
 
 
-def test_api_transcript_keeps_non_empty_snippets(monkeypatch):
-    class Snippet:
-        def __init__(self, start, text):
-            self.start, self.text = start, text
-
-    class Ok:
-        def fetch(self, vid, languages):
-            assert vid == VID and languages == youtube.LANGS
-            return type("Fetched", (), {"snippets": [Snippet(0.0, " hi "), Snippet(1.0, "  ")]})()
-
-    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", Ok)
-    assert youtube.api_transcript(VID) == [youtube.Cue(0.0, "hi")]
+def test_api_prefers_english(monkeypatch):
+    api = _api_listing(FakeTranscript("de", False), FakeTranscript("en", True, " hi ", "  "))
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", api)
+    assert youtube.api_transcript(VID) == ([youtube.Cue(0.0, "hi")], "en")
 
 
-def test_ytdlp_429_means_rate_limited(monkeypatch):
-    def boom(cmd, **kwargs):
-        raise subprocess.CalledProcessError(1, cmd, stderr="ERROR: HTTP Error 429: Too Many Requests")
+def test_api_without_english_takes_the_original_manual_first(monkeypatch):
+    api = _api_listing(FakeTranscript("fr", True), FakeTranscript("de", False))
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", api)
+    assert youtube.api_transcript(VID) == ([youtube.Cue(0.0, "spoken in de")], "de")
 
-    monkeypatch.setattr(youtube.subprocess, "run", boom)
+
+def test_api_without_english_takes_the_generated_original(monkeypatch):
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _api_listing(FakeTranscript("fr", True)))
+    assert youtube.api_transcript(VID) == ([youtube.Cue(0.0, "spoken in fr")], "fr")
+
+
+def test_api_with_no_transcripts_at_all_returns_none(monkeypatch):
+    monkeypatch.setattr(youtube, "YouTubeTranscriptApi", _api_listing())
+    assert youtube.api_transcript(VID) is None
+
+
+# --- choosing a yt-dlp caption track -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("info", "lang"),
+    [
+        ({"subtitles": {"fr": [], "en-GB": []}, "automatic_captions": {"en": []}}, "en-GB"),
+        ({"subtitles": {"live_chat": [], "fr": []}, "automatic_captions": {"en": []}}, "fr"),
+        ({"automatic_captions": {"en": [], "fr": [], "fr-orig": []}}, "fr-orig"),  # not the machine translation
+        ({"automatic_captions": {"de": [], "en": []}}, "en"),
+        ({"subtitles": {"live_chat": []}, "automatic_captions": {"de": []}}, None),
+        ({}, None),
+    ],
+)
+def test_pick_lang(info, lang):
+    assert youtube._pick_lang(info) == lang
+
+
+# --- running yt-dlp -----------------------------------------------------------
+
+
+class FakePopen:
+    instances: ClassVar[list["FakePopen"]] = []
+    returncode_to_give = 0
+    stdout_to_give = ""
+    stderr_to_give = ""
+    hang = False
+
+    def __init__(self, cmd, **kwargs):
+        self.cmd, self.kwargs, self.pid = cmd, kwargs, 4242
+        self.returncode = None
+        self.waited = False
+        type(self).instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def communicate(self, timeout=None):
+        if self.hang:
+            raise subprocess.TimeoutExpired(self.cmd, timeout)
+        self.returncode = self.returncode_to_give
+        return self.stdout_to_give, self.stderr_to_give
+
+    def wait(self, timeout=None):
+        self.waited = True
+        self.returncode = -9
+        return self.returncode
+
+
+@pytest.fixture
+def popen(monkeypatch):
+    class P(FakePopen):
+        instances: ClassVar[list[FakePopen]] = []
+
+    monkeypatch.setattr(youtube.subprocess, "Popen", P)
+    return P
+
+
+def test_ytdlp_429_means_rate_limited(popen):
+    popen.returncode_to_give, popen.stderr_to_give = 1, "ERROR: HTTP Error 429: Too Many Requests"
     with pytest.raises(ToolError) as e:
         youtube.run_ytdlp("--dump-single-json", "u")
     assert e.value.code == RATE_LIMITED
@@ -130,79 +268,111 @@ def test_ytdlp_429_means_rate_limited(monkeypatch):
 @pytest.mark.parametrize(
     "stderr",
     [
-        "ERROR: [youtube] x: sign in to CONFIRM you're NOT A BOT",
+        "ERROR: [youtube] x: Sign in to confirm you're NOT A BOT",
+        "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies",
         "WARNING: Rate-Limit reached",
         "ERROR: the current session has been rate limited by YouTube",
         "ERROR: http error 429: too many requests",
     ],
 )
-def test_ytdlp_throttling_markers_ignore_case(monkeypatch, stderr):
-    def boom(cmd, **kwargs):
-        raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
-
-    monkeypatch.setattr(youtube.subprocess, "run", boom)
+def test_ytdlp_throttling_markers_ignore_case(popen, stderr):
+    popen.returncode_to_give, popen.stderr_to_give = 1, stderr
     with pytest.raises(ToolError) as e:
         youtube.run_ytdlp("u")
     assert e.value.code == RATE_LIMITED
 
 
-def test_ytdlp_other_failure_is_plain_error(monkeypatch):
-    def boom(cmd, **kwargs):
-        raise subprocess.CalledProcessError(1, cmd, stderr="a\nb\nERROR: Unsupported URL\n")
-
-    monkeypatch.setattr(youtube.subprocess, "run", boom)
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "a\nb\nERROR: Unsupported URL\n",
+        "ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.",
+    ],
+)
+def test_ytdlp_other_failure_is_plain_error(popen, stderr):
+    popen.returncode_to_give, popen.stderr_to_give = 1, stderr
     with pytest.raises(ToolError) as e:
         youtube.run_ytdlp("u")
-    assert e.value.code == 1 and "Unsupported URL" in str(e.value)
+    assert e.value.code == 1 and "yt-dlp failed" in str(e.value)
+
+
+def test_run_ytdlp_ignores_config_and_plugins_and_playlists(popen):
+    popen.stdout_to_give = "{}"
+    assert youtube.run_ytdlp("--", WATCH) == "{}"
+    (proc,) = popen.instances
+    assert proc.cmd[0] == "yt-dlp"
+    assert {"--ignore-config", "--no-plugin-dirs", "--no-playlist"} <= set(proc.cmd)
+    assert proc.cmd[-2:] == ["--", WATCH]
+    assert proc.kwargs["start_new_session"] is True
+
+
+def test_run_ytdlp_timeout_kills_the_process_group(popen, monkeypatch):
+    killed = []
+    monkeypatch.setattr(youtube.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    popen.hang = True
+    with pytest.raises(ToolError, match="timed out"):
+        youtube.run_ytdlp("u")
+    assert killed == [(4242, signal.SIGKILL)]
+    assert popen.instances[0].waited
+
+
+# --- extract_video ------------------------------------------------------------
+
+
+def _ytdlp_faking(info, calls, srt=SRT):
+    def fake_ytdlp(*args):
+        calls.append(args)
+        if "--dump-single-json" in args:
+            return json.dumps(info)
+        out = args[args.index("-o") + 1]
+        if "--sub-langs" in args:
+            Path(out.replace("%(ext)s", f"{args[args.index('--sub-langs') + 1]}.srt")).write_text(srt)
+        else:
+            Path(out.replace("%(ext)s", "m4a")).write_bytes(b"audio")
+        return ""
+
+    return fake_ytdlp
 
 
 def test_falls_back_to_a_single_ytdlp_caption_track(monkeypatch, cfg):
     calls = []
-
-    def fake_ytdlp(*args):
-        calls.append(args)
-        if "--dump-single-json" in args:
-            return json.dumps(
-                {"title": "T", "duration": 60, "chapters": [], "automatic_captions": {"en-orig": [], "en": []}}
-            )
-        out = args[args.index("-o") + 1].replace("%(ext)s", "en.srt")
-        Path(out).write_text("1\n00:00:01,000 --> 00:00:02,000\nhello world\n")
-        return ""
-
+    info = {"title": "T", "duration": 60, "chapters": [], "automatic_captions": {"en-orig": [], "en": []}}
     monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
-    monkeypatch.setattr(youtube, "run_ytdlp", fake_ytdlp)
+    monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking(info, calls))
     got = youtube.extract_video(f"https://youtu.be/{VID}", cfg)
     assert got["meta"]["captions"] == "yt-dlp"
+    assert got["meta"]["caption_language"] == "en"
     assert got["meta"]["source_url"] == WATCH
     assert "hello world" in got["text"]
     sub_call = calls[1]
-    assert sub_call[sub_call.index("--sub-langs") + 1] == "en"
+    assert sub_call[sub_call.index("--sub-langs") + 1] == "en-orig"
     assert len(calls) == 2
 
 
+def test_ytdlp_captions_are_deduplicated_as_rolling(monkeypatch, cfg):
+    rolling = "1\n00:00:00,000 --> 00:00:01,000\nso we\n\n2\n00:00:01,000 --> 00:00:02,000\nso we\nbegin\n"
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
+    monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking({"title": "T", "subtitles": {"en": []}}, [], rolling))
+    assert youtube.extract_video(WATCH, cfg)["text"] == "[00:00] so we begin"
+
+
 def test_prefers_the_transcript_api(monkeypatch, cfg):
-    monkeypatch.setattr(youtube, "api_transcript", lambda vid: [youtube.Cue(0.0, "from the api")])
+    cues = [youtube.Cue(0.0, "so"), youtube.Cue(1.0, "so from the api")]
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: (cues, "fr"))
     monkeypatch.setattr(
         youtube, "run_ytdlp", lambda *a: json.dumps({"title": "T", "chapters": [{"start_time": 0, "title": "Intro"}]})
     )
     got = youtube.extract_video(f"https://youtu.be/{VID}", cfg)
     assert got["meta"]["captions"] == "youtube-transcript-api"
-    assert "from the api" in got["text"] and got["meta"]["chapters"] == [{"start": 0.0, "title": "Intro"}]
+    assert got["meta"]["caption_language"] == "fr"
+    assert got["text"] == "## Intro\n\n[00:00] so so from the api"  # not rolling: nothing dropped
+    assert got["meta"]["chapters"] == [{"start": 0.0, "title": "Intro"}]
 
 
 def test_ytdlp_gets_only_the_canonical_url_after_double_dash(monkeypatch, cfg):
     calls = []
-
-    def fake_ytdlp(*args):
-        calls.append(args)
-        if "--dump-single-json" in args:
-            return json.dumps({"title": "T", "automatic_captions": {"en": []}})
-        out = args[args.index("-o") + 1].replace("%(ext)s", "en.srt")
-        Path(out).write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
-        return ""
-
     monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
-    monkeypatch.setattr(youtube, "run_ytdlp", fake_ytdlp)
+    monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking({"title": "T", "automatic_captions": {"en": []}}, calls))
     youtube.extract_video(f"https://youtu.be/{VID}?list=PLabcdefghijkl&index=3", cfg)
     assert len(calls) == 2
     for args in calls:
@@ -210,29 +380,71 @@ def test_ytdlp_gets_only_the_canonical_url_after_double_dash(monkeypatch, cfg):
         assert not any("list=" in a or "youtu.be" in a for a in args)
 
 
-def test_run_ytdlp_disables_playlists(monkeypatch):
-    seen = {}
-
-    def fake_run(cmd, **kwargs):
-        seen["cmd"] = cmd
-        return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
-
-    monkeypatch.setattr(youtube.subprocess, "run", fake_run)
-    assert youtube.run_ytdlp("--", WATCH) == "{}"
-    assert seen["cmd"][0] == "yt-dlp" and "--no-playlist" in seen["cmd"]
+@pytest.mark.parametrize("out", ["", "not json", "null", "[]"])
+def test_unusable_metadata_is_an_error(monkeypatch, cfg, out):
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: ([youtube.Cue(0.0, "hi")], "en"))
+    monkeypatch.setattr(youtube, "run_ytdlp", lambda *a: out)
+    with pytest.raises(ToolError, match="no metadata") as e:
+        youtube.extract_video(WATCH, cfg)
+    assert e.value.code == 1
 
 
-def test_no_captions_over_the_cap_refuses_before_downloading_audio(monkeypatch, cfg):
-    calls = []
+# --- whisper ------------------------------------------------------------------
 
-    def fake_ytdlp(*args):
-        calls.append(args)
-        return json.dumps({"title": "T", "duration": 3600, "subtitles": {}, "automatic_captions": {"fr": []}})
 
-    monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
-    monkeypatch.setattr(youtube, "run_ytdlp", fake_ytdlp)
+@pytest.fixture
+def no_whisper(monkeypatch):
     monkeypatch.setitem(sys.modules, "faster_whisper", None)  # importing it would raise ImportError
+
+
+@pytest.mark.parametrize(
+    ("info", "words"),
+    [
+        ({"duration": 3600}, "60 min is over the 1-min transcription cap"),
+        ({"is_live": True}, "live stream"),
+        ({"live_status": "is_live", "duration": 30}, "live stream"),
+        ({"live_status": "is_upcoming"}, "live stream"),
+        ({"live_status": "post_live", "duration": 30}, "live stream"),
+        ({}, "length unknown"),
+        ({"duration": 0}, "length unknown"),
+    ],
+)
+def test_no_captions_refuses_before_downloading_audio(monkeypatch, cfg, no_whisper, info, words):
+    calls = []
+    info = {"title": "T", "subtitles": {}, "automatic_captions": {"fr": []}, **info}
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
+    monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking(info, calls))
     with pytest.raises(ToolError) as e:
         youtube.extract_video(WATCH, cfg)
-    assert "cap" in str(e.value) and "60 min" in str(e.value)
+    assert e.value.code == 1 and words in str(e.value)
     assert len(calls) == 1  # metadata only: no caption track, no audio download
+
+
+def test_whisper_transcribes_when_there_are_no_captions(monkeypatch, cfg):
+    calls, models = [], []
+
+    class WhisperModel:
+        def __init__(self, name, **kwargs):
+            models.append((name, kwargs))
+
+        def transcribe(self, path, **kwargs):
+            assert Path(path).read_bytes() == b"audio"
+            segments = [
+                types.SimpleNamespace(start=0.0, text=" so "),
+                types.SimpleNamespace(start=1.0, text="  "),
+                types.SimpleNamespace(start=2.0, text="so it begins"),
+            ]
+            return iter(segments), types.SimpleNamespace(language="fr")
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=WhisperModel))
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
+    info = {"title": "T", "duration": 30, "was_live": True, "live_status": "was_live"}
+    monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking(info, calls))
+    got = youtube.extract_video(WATCH, cfg)
+    assert got["text"] == "[00:00] so so it begins"  # not rolling: nothing dropped
+    assert got["meta"]["captions"] == "whisper-tiny"
+    assert got["meta"]["caption_language"] == "fr"
+    assert models == [
+        ("tiny", {"device": "cpu", "compute_type": "int8", "download_root": str(cfg.state_dir / "whisper-models")})
+    ]
+    assert calls[1][:2] == ("-f", "bestaudio/best")

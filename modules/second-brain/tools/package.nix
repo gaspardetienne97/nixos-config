@@ -4,6 +4,7 @@
   lib,
   python3Packages,
   yt-dlp,
+  deno, # yt-dlp solves YouTube's JS challenges with it (needed for audio formats)
   ffmpeg-headless,
   git,
   # SB_* defaults baked into the wrappers: Hermes strips most of the
@@ -47,6 +48,7 @@ python3Packages.buildPythonApplication {
     ":"
     (lib.makeBinPath [
       yt-dlp
+      deno
       ffmpeg-headless
       git
     ])

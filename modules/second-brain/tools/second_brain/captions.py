@@ -71,18 +71,44 @@ def merge_rolling(cues: list[Cue]) -> list[tuple[float, list[str]]]:
     return out
 
 
-def captions_to_text(cues: list[Cue], chapters: list[Chapter] | None = None) -> str:
-    """Readable transcript: de-duplicated words, chapter headings inlined."""
-    pending = sorted(chapters or [], key=lambda c: c.start)
+def _stamp(seconds: float) -> str:
+    h, rest = divmod(int(seconds), 3600)
+    m, s = divmod(rest, 60)
+    return f"[{h}:{m:02d}:{s:02d}]" if h else f"[{m:02d}:{s:02d}]"
+
+
+def captions_to_text(cues: list[Cue], chapters: list[Chapter] | None = None, *, rolling: bool) -> str:
+    """Readable transcript: chapter headings inlined, and a paragraph per
+    minute, each prefixed with its [mm:ss] so notes can cite the moment.
+
+    `rolling` is for yt-dlp's auto-caption SRT only: other sources (the
+    transcript API, Whisper) don't repeat themselves, and de-duplicating them
+    would drop genuinely repeated words ("so so", "I ... I").
+    """
+    pending = [
+        Chapter(c.start, " ".join(c.title.split()) or f"Chapter {i}")
+        for i, c in enumerate(sorted(chapters or [], key=lambda c: c.start), 1)
+    ]
+    pieces = merge_rolling(cues) if rolling else [(c.start, c.text.split()) for c in cues if c.text.split()]
     parts: list[str] = []
     line: list[str] = []
-    for start, words in merge_rolling(cues):
+    next_break: float | None = None  # start a new paragraph at the first cue at or after this
+
+    def flush() -> None:
+        if line:
+            parts.append(" ".join(line))
+            line.clear()
+
+    for start, words in pieces:
+        new_paragraph = next_break is None or start >= next_break
         while pending and start >= pending[0].start:
-            if line:
-                parts.append(" ".join(line))
-                line = []
+            flush()
             parts.append(f"## {pending.pop(0).title}")
+            new_paragraph = True
+        if new_paragraph:
+            flush()
+            line.append(_stamp(start))
+            next_break = (start // 60 + 1) * 60
         line.extend(words)
-    if line:
-        parts.append(" ".join(line))
+    flush()
     return "\n\n".join(parts)
