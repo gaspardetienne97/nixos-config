@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,7 +79,21 @@ class Fetched:
     encoding: str | None
 
     def text(self) -> str:
-        return self.body.decode(self.encoding or "utf-8", errors="replace")
+        if self.encoding:
+            try:
+                return self.body.decode(self.encoding, errors="replace")
+            except LookupError:  # bogus charset from the server
+                pass
+        return self.body.decode("utf-8", errors="replace")
+
+
+def _declared_encoding(content_type: str, requests_encoding: str | None) -> str | None:
+    """Trust requests' encoding only when the server declared a charset.
+
+    Without one, requests reports ISO-8859-1 for text/*, which garbles UTF-8
+    pages that declare their charset only in <meta>.
+    """
+    return requests_encoding if "charset=" in content_type.lower() else None
 
 
 def fetch(url: str) -> Fetched:
@@ -98,11 +113,12 @@ def fetch(url: str) -> Fetched:
                 if size > MAX_DOWNLOAD_BYTES:
                     raise ToolError(f"download larger than {MAX_DOWNLOAD_BYTES // 2**20} MiB")
                 chunks.append(chunk)
+            ctype = resp.headers.get("Content-Type", "")
             return Fetched(
                 body=b"".join(chunks),
-                content_type=resp.headers.get("Content-Type", "").lower(),
+                content_type=ctype.lower(),
                 final_url=resp.url,
-                encoding=resp.encoding,
+                encoding=_declared_encoding(ctype, resp.encoding),
             )
     except requests.RequestException as err:
         raise ToolError(f"fetch failed: {err}") from err
@@ -114,20 +130,26 @@ def content_type(url: str) -> str:
         resp = requests.head(
             url, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT, allow_redirects=True
         )
+        if not resp.ok:  # an error page's text/html says nothing about the resource
+            return ""
         return resp.headers.get("Content-Type", "").lower()
     except requests.RequestException:
         return ""
 
 
 def emit(obj: Any) -> None:
-    json.dump(obj, sys.stdout, ensure_ascii=False)
-    sys.stdout.write("\n")
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
 
 
 def run_cli(fn: Callable[[], Any]) -> None:
-    """Run `fn`, print its result as JSON, map ToolError to an error object."""
+    """Run `fn`, print its result as one JSON object; every failure is one JSON object too."""
     try:
-        emit(fn())
+        out = json.dumps(fn(), ensure_ascii=False, default=str)
     except ToolError as err:
-        emit({"error": str(err), **err.extra})
+        emit({**err.extra, "error": str(err)})
         sys.exit(err.code)
+    except Exception as err:  # the contract: always exactly one JSON object
+        traceback.print_exc(file=sys.stderr)
+        emit({"error": f"internal error: {type(err).__name__}: {err}"})
+        sys.exit(1)
+    sys.stdout.write(out + "\n")
