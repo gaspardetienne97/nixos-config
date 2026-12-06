@@ -35,6 +35,7 @@ python3Packages.buildPythonApplication {
     pyyaml
     youtube-transcript-api
   ];
+  pythonImportsCheck = [ "second_brain.cli" ];
   nativeCheckInputs = [
     python3Packages.pytestCheckHook
     git
