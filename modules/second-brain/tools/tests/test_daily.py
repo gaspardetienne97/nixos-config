@@ -253,3 +253,81 @@ def test_unsupported_template_variable_falls_back(cfg):
     put(cfg, "Templates/Daily Note.md", "# {{date:dddd}} {{date}}\n\n## Quick Captures\n")
     daily.add_thought(cfg, "idea", now=datetime(2026, 12, 6, 7, 0))
     assert (cfg.vault_dir / NOTE).read_text() == "# 2026-12-06\n\n## Quick Captures\n- 07:00 idea\n"
+
+
+YESTERDAY_PHONE = fill(TEMPLATE, "2026-12-05", "2026-12-04", "2026-12-06")
+
+
+def test_edited_capture_is_not_readded(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "idea", now=datetime(2026, 12, 6, 9, 0))
+    note = cfg.vault_dir / NOTE
+    note.write_text(note.read_text().replace("- 09:00 idea", "- 09:00 idea [[Project X]]"))
+    out = daily.add_thought(cfg, "next", now=datetime(2026, 12, 6, 10, 0))
+    assert captures(cfg) == ["- 09:00 idea [[Project X]]", "- 10:00 next"]
+    assert out["healed"] == []
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda t: t.replace("## Reflections\n", "## Reflections\nGood day.\n"),
+        lambda t: t.replace("- [ ] Main priority", "- [x] Main priority"),
+    ],
+)
+def test_triaged_yesterday_is_not_restored(cfg, edit):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "late", now=datetime(2026, 12, 5, 22, 0))
+    put(cfg, YESTERDAY, edit(YESTERDAY_PHONE))  # captures cleared, something else edited
+    out = daily.add_thought(cfg, "early", now=datetime(2026, 12, 6, 7, 0))
+    assert "22:00" not in (cfg.vault_dir / YESTERDAY).read_text()
+    assert out["healed"] == []
+
+
+def test_untouched_template_copy_is_healed_once(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "first", now=datetime(2026, 12, 6, 8, 0))
+    put(cfg, NOTE, PHONE)
+    assert daily.add_thought(cfg, "second", now=datetime(2026, 12, 6, 9, 0))["healed"] == ["2026-12-06"]
+    put(cfg, NOTE, PHONE)  # cleared again later
+    out = daily.add_thought(cfg, "third", now=datetime(2026, 12, 6, 10, 0))
+    assert captures(cfg) == ["- 10:00 third"]
+    assert out["healed"] == []
+
+
+def test_yesterday_healed_once(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "late", now=datetime(2026, 12, 5, 22, 0))
+    put(cfg, YESTERDAY, YESTERDAY_PHONE)
+    assert daily.add_thought(cfg, "a", now=datetime(2026, 12, 6, 7, 0))["healed"] == ["2026-12-05"]
+    put(cfg, YESTERDAY, YESTERDAY_PHONE)
+    assert daily.add_thought(cfg, "b", now=datetime(2026, 12, 6, 8, 0))["healed"] == []
+    assert captures(cfg, YESTERDAY) == []
+
+
+def test_heal_marker_is_not_a_capture(cfg):
+    put(cfg, "Templates/Daily Note.md", TEMPLATE)
+    daily.add_thought(cfg, "first", now=datetime(2026, 12, 6, 8, 0))
+    put(cfg, NOTE, PHONE)
+    daily.add_thought(cfg, "second", now=datetime(2026, 12, 6, 9, 0))
+    assert daily.ledger(cfg, datetime(2026, 12, 6).date()) == ["- 08:00 first", "- 09:00 second"]
+
+
+def test_template_copy_rendered_at_another_time_still_heals(cfg):
+    tpl = "# {{title}}\ncreated {{time}}\n\n## Quick Captures\n\n## Reflections\n"
+    put(cfg, "Templates/Daily Note.md", tpl)
+    daily.add_thought(cfg, "first", now=datetime(2026, 12, 6, 8, 0))
+    # the phone rendered it at 06:55, with trailing spaces and no final newline
+    put(cfg, NOTE, "# 2026-12-06  \ncreated 06:55\n\n## Quick Captures\n\n## Reflections")
+    out = daily.add_thought(cfg, "second", now=datetime(2026, 12, 6, 9, 0))
+    assert captures(cfg) == ["- 08:00 first", "- 09:00 second"]
+    assert out["healed"] == ["2026-12-06"]
+
+
+def test_unreadable_yesterday_does_not_block_today(cfg):
+    daily.add_thought(cfg, "late", now=datetime(2026, 12, 5, 22, 0))
+    (cfg.vault_dir / YESTERDAY).write_bytes(b"\xff\xfe not utf-8")
+    out = daily.add_thought(cfg, "early", now=datetime(2026, 12, 6, 7, 0))
+    assert captures(cfg) == ["- 07:00 early"]
+    assert out["healed"] == []
+    assert (cfg.vault_dir / YESTERDAY).read_bytes() == b"\xff\xfe not utf-8"

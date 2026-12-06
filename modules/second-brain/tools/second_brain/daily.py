@@ -3,15 +3,16 @@
 The phone's Obsidian may create the same day's note from the template before
 it syncs, and the sync may keep that copy over the agent's. So every capture
 also goes to a ledger outside the vault (state_dir/captures/YYYY-MM-DD.jsonl),
-and a note for today or yesterday that has lost ALL its ledger lines (replaced
-wholesale) gets them back on the next thought. A note keeping at least one is
-left alone: the missing ones were deleted by the owner.
+and today's or yesterday's note gets its captures back on the next thought,
+but only when it looks exactly like that sync loss (see `_should_heal`):
+anything the owner edited, triaged or cleared by hand is left alone.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
+import re
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ FOLDER = "Periodic Notes/Daily"
 TEMPLATE = "Templates/Daily Note.md"
 QUICK = "## Quick Captures"
 FALLBACK = "# {{date}}\n\n" + QUICK + "\n"
+CAPTURE = re.compile(r"- \d\d:\d\d ")
+CLOCK = re.compile(r"\b\d\d:\d\d\b")
 # A device (Nextcloud) may write the note between our read and our publish;
 # the append is redone on the fresh text this many times in all.
 ATTEMPTS = 3
@@ -65,33 +68,76 @@ def _ledger_path(cfg: Config, day: date) -> Path:
     return cfg.state_dir / "captures" / f"{day:%Y-%m-%d}.jsonl"
 
 
-def ledger(cfg: Config, day: date) -> list[str]:
-    """The capture lines recorded for `day`, oldest first."""
+def _read_ledger(cfg: Config, day: date) -> tuple[list[str], bool]:
+    """(capture lines recorded for `day` oldest first, whether its note was healed)."""
     path = _ledger_path(cfg, day)
     if not path.is_file():
-        return []
-    lines = []
+        return [], False
+    lines, healed = [], False
     for raw in path.read_text(encoding="utf-8").split("\n"):
         try:
             entry = json.loads(raw)
         except json.JSONDecodeError:  # blank or torn last line
             continue
-        if isinstance(entry, dict) and isinstance(entry.get("line"), str):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("healed") is True:
+            healed = True
+        elif isinstance(entry.get("line"), str):
             lines.append(entry["line"])
-    return lines
+    return lines, healed
 
 
-def _record(cfg: Config, day: date, line: str) -> None:
+def ledger(cfg: Config, day: date) -> list[str]:
+    """The capture lines recorded for `day`, oldest first."""
+    return _read_ledger(cfg, day)[0]
+
+
+def _append(cfg: Config, day: date, entry: dict[str, Any]) -> None:
     path = _ledger_path(cfg, day)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps({"day": f"{day:%Y-%m-%d}", "line": line}) + "\n")
+        f.write(json.dumps({"day": f"{day:%Y-%m-%d}", **entry}) + "\n")
 
 
-def _lost_all(text: str, recorded: list[str]) -> bool:
-    """True if the note holds none of the recorded capture lines."""
-    present = {ln.rstrip() for ln in text.splitlines()}
-    return bool(recorded) and not any(ln in present for ln in recorded)
+def _has_capture(text: str) -> bool:
+    """True if the Quick Captures section holds any `- HH:MM ` line (even edited)."""
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.rstrip() == QUICK), None)
+    if start is None:
+        return False
+    for ln in lines[start + 1 :]:
+        if vault.SECTION_END.match(ln) or ln.rstrip() == "---":
+            return False
+        if CAPTURE.match(ln):
+            return True
+    return False
+
+
+def _shape(text: str) -> list[str]:
+    """Lines without trailing whitespace or trailing blank lines, every HH:MM
+    masked (the phone renders {{time}} at another moment than we do)."""
+    lines = [CLOCK.sub("HH:MM", ln.rstrip()) for ln in text.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def _should_heal(cfg: Config, day: date, text: str) -> list[str]:
+    """The ledger lines to restore into `day`'s note `text`, or [].
+
+    Only an untouched template copy (the phone's note that won a sync
+    conflict) is healed, and only once per day: no capture line in its
+    section, nothing else edited (it equals a fresh render of the template,
+    see `_shape`), and never healed before. A template using placeholders we
+    cannot render never matches, so such notes are never healed.
+    """
+    recorded, healed_before = _read_ledger(cfg, day)
+    if not recorded or healed_before or _has_capture(text):
+        return []
+    if _shape(text) != _shape(new_daily(cfg, datetime.combine(day, time()))):
+        return []
+    return recorded
 
 
 def _with_lines(text: str, lines: list[str]) -> str:
@@ -101,12 +147,16 @@ def _with_lines(text: str, lines: list[str]) -> str:
 
 
 def _heal_yesterday(cfg: Config, day: date) -> bool:
-    """Restore yesterday's captures if its note was replaced wholesale; never recreate it."""
-    rel, recorded = daily_rel(day), ledger(cfg, day)
+    """Restore yesterday's captures into its sync-lost note; never recreate it."""
+    rel = daily_rel(day)
     text = vault.current(cfg, rel)
-    if text is None or not _lost_all(text, recorded):
+    if text is None:
         return False
-    vault.write(cfg, rel, _with_lines(text, recorded), expected=vault.digest(text))
+    restore = _should_heal(cfg, day, text)
+    if not restore:
+        return False
+    vault.write(cfg, rel, _with_lines(text, restore), expected=vault.digest(text))
+    _append(cfg, day, {"healed": True})
     return True
 
 
@@ -124,12 +174,17 @@ def add_thought(cfg: Config, thought: str, now: datetime | None = None) -> dict[
     with history.locked(cfg):
         for attempt in range(ATTEMPTS):
             try:
-                if _heal_yesterday(cfg, yesterday):
-                    healed.append(f"{yesterday:%Y-%m-%d}")
+                try:  # best effort: yesterday's note must not block today's capture
+                    if _heal_yesterday(cfg, yesterday):
+                        healed.append(f"{yesterday:%Y-%m-%d}")
+                except ToolError as err:
+                    if err.code == CONFLICT:
+                        raise
+                except OSError:
+                    pass
                 base = vault.current(cfg, rel)
-                recorded = ledger(cfg, today)
                 text = base if base is not None else new_daily(cfg, now)
-                restore = recorded if base is None or _lost_all(base, recorded) else []
+                restore = _should_heal(cfg, today, text)
                 out = vault.write(
                     cfg,
                     rel,
@@ -141,8 +196,9 @@ def add_thought(cfg: Config, thought: str, now: datetime | None = None) -> dict[
                 if err.code != CONFLICT or attempt == ATTEMPTS - 1:
                     raise
                 continue
-            _record(cfg, today, line)
+            _append(cfg, today, {"line": line})
             if restore:
+                _append(cfg, today, {"healed": True})
                 healed.append(f"{today:%Y-%m-%d}")
             return {**out, "created": base is None, "healed": healed}
     raise AssertionError("unreachable")
