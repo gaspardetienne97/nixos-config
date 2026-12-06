@@ -9,6 +9,7 @@ commits can be undone.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ from .common import CONFLICT, INVALID, Config, ToolError
 
 AGENT_NAME, AGENT_EMAIL = "Hermes", "hermes@localhost"
 DEVICES = "Devices <devices@localhost>"
+HASH = re.compile(r"[0-9a-f]{4,40}")  # undo takes hashes only: no refs, no options
 EXCLUDES = [
     ".obsidian/workspace*.json",
     ".sb-tmp-*",
@@ -151,7 +153,11 @@ def request_scan(cfg: Config) -> None:
     cfg.scan_request.write_text(datetime.now().isoformat() + "\n")
 
 
-def commit(cfg: Config, message: str) -> dict[str, Any]:
+def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None]:
+    """Commit device edits ("Devices"), then the journaled agent writes ("Hermes").
+
+    Returns (agent commit, device commit), each None when there was nothing.
+    """
     init(cfg)
     pending = _stageable(cfg, _claim_journal(cfg))
     device = _commit_device_edits(cfg, pending)
@@ -164,22 +170,39 @@ def commit(cfg: Config, message: str) -> dict[str, Any]:
     _inflight(cfg).unlink(missing_ok=True)
     if agent or device:
         request_scan(cfg)
+    return agent, device
+
+
+def commit(cfg: Config, message: str) -> dict[str, Any]:
+    agent, device = _commit_pending(cfg, message)
     return {"commit": agent, "device_commit": device, "files": _files(cfg, agent) if agent else []}
 
 
 def undo(cfg: Config, rev: str) -> dict[str, Any]:
+    if not HASH.fullmatch(rev):
+        raise ToolError(f"not a commit hash: {rev!r}", code=INVALID)
     init(cfg)
-    author = git(cfg, "log", "-1", "--format=%ae", rev, check=False)
+    author = git(cfg, "log", "-1", "--format=%ae", "--end-of-options", rev, check=False)
     if author.returncode != 0:
         raise ToolError(f"unknown commit {rev}", code=INVALID)
     if author.stdout.strip() != AGENT_EMAIL:
         raise ToolError(f"{rev} was not made by the agent; only agent commits can be undone", code=INVALID)
-    _commit_device_edits(cfg, [])
-    if git(cfg, "revert", "--no-edit", rev, check=False).returncode != 0:
+    # Uncommitted agent writes would otherwise land in the device commit and
+    # could never be undone.
+    pending, device = _commit_pending(cfg, "Agent writes before undo")
+    if git(cfg, "revert", "--no-edit", "--end-of-options", rev, check=False).returncode != 0:
         git(cfg, "revert", "--abort", check=False)
         raise ToolError(
             f"cannot undo {rev}: a later edit changed the same lines; fix it by hand in Obsidian",
             code=CONFLICT,
+            pending_commit=pending,
+            device_commit=device,
         )
     request_scan(cfg)
-    return {"reverted": rev, "commit": _head(cfg), "files": _files(cfg, "HEAD")}
+    return {
+        "reverted": rev,
+        "commit": _head(cfg),
+        "files": _files(cfg, "HEAD"),
+        "pending_commit": pending,
+        "device_commit": device,
+    }

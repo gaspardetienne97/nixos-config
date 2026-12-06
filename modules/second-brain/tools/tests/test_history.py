@@ -1,7 +1,7 @@
 import pytest
 
 from second_brain import history, vault
-from second_brain.common import CONFLICT, ToolError
+from second_brain.common import CONFLICT, INVALID, ToolError
 
 
 def log(cfg):
@@ -177,3 +177,45 @@ def test_undo_conflict_is_reported_and_aborted(cfg):
     assert e.value.code == CONFLICT
     assert "edited on the phone" in note.read_text()
     assert not (cfg.git_dir / "REVERT_HEAD").exists()
+
+
+def test_undo_first_commits_pending_agent_writes_as_the_agent(cfg):
+    (cfg.vault_dir / "Mine.md").write_text("v1\n")
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    sha = history.commit(cfg, "Capture: A")["commit"]
+    vault.create(cfg, "Sources/b.md", "agent, not committed yet\n")
+    (cfg.vault_dir / "Mine.md").write_text("v2 from the phone\n")
+    out = history.undo(cfg, sha)
+    assert out["files"] == ["Sources/a.md"]
+    assert out["pending_commit"]
+    assert out["device_commit"]
+    assert log(cfg)[:3] == [
+        'Hermes|Revert "Capture: A"',
+        "Hermes|Agent writes before undo",
+        "Devices|Edits from devices",
+    ]
+    assert history.git(cfg, "show", "--name-only", "--format=", out["pending_commit"]).stdout.split() == [
+        "Sources/b.md"
+    ]
+    assert not cfg.pending_file.exists()
+    assert history.commit(cfg, "noop")["commit"] is None
+    history.undo(cfg, out["pending_commit"])  # the earlier pending write is undoable
+    assert not (cfg.vault_dir / "Sources/b.md").exists()
+
+
+@pytest.mark.parametrize("rev", ["--output=OUT", "-p", "HEAD", "main", "abc", "a" * 41, "ABCDEF12", "abcd~1"])
+def test_undo_accepts_only_commit_hashes(cfg, tmp_path, rev):
+    history.init(cfg)
+    out = tmp_path / "written-by-git"
+    with pytest.raises(ToolError, match="not a commit hash") as e:
+        history.undo(cfg, rev.replace("OUT", str(out)))
+    assert e.value.code == INVALID
+    assert not out.exists()
+
+
+def test_undo_of_an_unknown_hash(cfg):
+    history.init(cfg)
+    with pytest.raises(ToolError, match="unknown commit") as e:
+        history.undo(cfg, "deadbeef")
+    assert e.value.code == INVALID
