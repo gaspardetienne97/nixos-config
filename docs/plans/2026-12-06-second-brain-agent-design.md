@@ -29,7 +29,8 @@ monitoring), reachable on Telegram and at `agent.gaspardetienne.com`.
 | Vault autonomy | Edit and link existing notes; every capture is one git commit |
 | Layout | Woven into the existing PARA folders |
 | Scope | Capture, answer from the vault, weekly recap, general assistant, reminders, deal monitoring |
-| Removed | OB1 + its Postgres DB, CalDAV broker, `ka-reconcile`, Gmail/Calendar access, WhatsApp bridge, Ollama classifier models |
+| Sync | Nextcloud (External Storage mount of the vault); Syncthing removed |
+| Removed | OB1 + its Postgres DB, CalDAV broker, `ka-reconcile`, Gmail/Calendar access, WhatsApp bridge, Ollama classifier models, Syncthing |
 
 ## Architecture
 
@@ -38,12 +39,20 @@ Telegram ──┐                           ┌─ Sources/<date> <title>.md (o
            ├─> Hermes (ChatGPT Plus) ──┤
 Website  ──┘  agent.gaspardetienne.com └─ PARA notes, appended/edited + [[links]]
   (Hermes dashboard, Authentik OIDC)          │
-                                       git commit per capture ─> Syncthing ─> devices
+                                       git commit per capture ─> Nextcloud ─> devices
 ```
 
-- Vault stays at `/vault/datastorage/obsidian`, synced by Syncthing.
-- The vault becomes a git repo; Syncthing ignores `.git` (history lives on the
-  server only and is backed up by restic).
+- Vault stays at `/vault/datastorage/obsidian`. **Nextcloud replaces
+  Syncthing** (decided 2026-12-06): the vault is a Nextcloud External Storage
+  (local) mount `/Obsidian` for my account. Devices: Remotely Save (WebDAV) on
+  the phone, the Nextcloud desktop client on the Mac.
+- Nextcloud does not notice files written behind its back, so every
+  `vault-commit`/`vault-undo` touches a request file; a systemd path unit runs
+  `occ files:scan` on the mount (plus a 15-minute safety timer).
+- The vault is versioned with git, but the git directory lives outside it
+  (`/var/lib/hermes/second-brain/vault.git`, `core.worktree` = the vault), so
+  nothing git-related reaches Nextcloud or devices. Backed up by restic with
+  the rest of `/var/lib/hermes`.
 - Pattern adapted from Hermes' bundled `llm-wiki` skill (Karpathy's LLM Wiki):
   immutable sources, agent-maintained topic notes, `index.md`, `log.md`, lint.
   We write our own skill for the PARA layout rather than enabling `llm-wiki`.
@@ -72,8 +81,10 @@ file), and the Whisper path downloads audio, which YouTube bot-checks.
    none, one language only, `--sleep-subtitles`.
 3. No captions at all: audio via yt-dlp + `bgutil-ytdlp-pot-provider`
    (nixpkgs 2.0.2) for PO tokens, then faster-whisper.
-4. On 429 / bot check: the capture is queued and a timer retries with backoff
-   (30 min, 2 h, 8 h). The agent says so instead of failing.
+4. On 429 / bot check the tool exits 3; the agent schedules a one-shot Hermes
+   cron job to retry (30 min, 2 h, 8 h) and says so instead of failing.
+   The PO-token provider (step 3) is only added if acceptance testing shows
+   caption-less videos getting bot-checked.
 
 No logged-in cookies (account bans), no paid transcript API unless blocks
 persist.
@@ -83,7 +94,9 @@ persist.
 1. Extract (above). Telegram voice notes use Hermes' speech-to-text.
 2. Source note `Sources/YYYY-MM-DD <title>.md`: summary, key points, notable
    quotes (timestamps for video), my comment if I added one, `topics:` links.
-   Plain thoughts go into today's note in `Periodic Notes/` under `## Thoughts`.
+   Plain thoughts go into today's note `Periodic Notes/Daily/YYYY-MM-DD.md`
+   under the template's existing `## Quick Captures` heading (created from
+   `Templates/Daily Note.md` if the day's note does not exist yet).
 3. Weave in: read `_meta/index.md`, search, then
    - notes I wrote: append a bullet + `[[source]]` under `## Learned` at the
      end; never rewrite my prose;
