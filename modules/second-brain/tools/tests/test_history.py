@@ -429,3 +429,110 @@ def test_undo_of_an_unknown_hash(cfg):
     with pytest.raises(ToolError, match="unknown commit") as e:
         history.undo(cfg, "deadbeef")
     assert e.value.code == INVALID
+
+
+# repeated agent writes before a commit
+
+
+def test_two_writes_before_a_commit_are_one_agent_change(cfg):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "first\n")
+    vault.write(cfg, "Sources/a.md", "second\n")
+    sha = history.commit(cfg, "Capture")["commit"]
+    assert log(cfg) == ["Hermes|Capture", "Snapshot|Vault before agent v2"]
+    history.undo(cfg, sha)
+    assert not (cfg.vault_dir / "Sources/a.md").exists()
+
+
+def test_two_appends_before_a_commit_are_undone_together(cfg):
+    note = cfg.vault_dir / "30-Resources/AI.md"
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    history.init(cfg)
+    for bullet in ("one", "two"):
+        h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+        vault.append_learned(cfg, "30-Resources/AI.md", bullet, h)
+    sha = history.commit(cfg, "Capture")["commit"]
+    assert log(cfg) == ["Hermes|Capture", "Snapshot|Vault before agent v2"]
+    history.undo(cfg, sha)
+    assert note.read_text() == "# AI\n"
+
+
+def test_owner_edit_between_two_agent_writes_is_kept(cfg):
+    note = cfg.vault_dir / "30-Resources/AI.md"
+    put(cfg, "30-Resources/AI.md", "# AI\n\nintro\n\nmore prose\n")
+    history.init(cfg)
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "one", h)
+    note.write_text(note.read_text().replace("intro", "intro edited on the phone"))
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "two", h)
+    assert log(cfg)[:2] == ["Devices|Edits from devices", "Hermes|Agent writes before a device edit"]
+    sha = history.commit(cfg, "Capture")["commit"]
+    history.undo(cfg, sha)
+    text = note.read_text()
+    assert "intro edited on the phone" in text
+    assert "- one" in text
+    assert "- two" not in text
+
+
+def test_owner_deleting_a_pending_agent_note_before_it_is_rewritten(cfg):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    (cfg.vault_dir / "Sources/a.md").unlink()
+    vault.create(cfg, "Sources/a.md", "agent again\n")
+    assert log(cfg)[:2] == ["Devices|Edits from devices", "Hermes|Agent writes before a device edit"]
+    out = history.commit(cfg, "Capture")
+    assert history.git(cfg, "show", f"{out['commit']}:Sources/a.md").stdout == "agent again\n"
+
+
+# git isolation and maintenance
+
+
+def test_git_runs_maintenance_in_the_foreground_without_hooks(cfg):
+    cmd = history._git_cmd(cfg, ("status",))
+    for opt in (
+        "maintenance.autoDetach=false",
+        "gc.autoDetach=false",
+        "core.hooksPath=/dev/null",
+        "core.autocrlf=false",
+    ):
+        assert cmd[cmd.index(opt) - 1] == "-c"
+    assert cmd[-1] == "status"
+
+
+def test_git_ignores_the_callers_git_environment(cfg, tmp_path, monkeypatch):
+    excludes = tmp_path / "global-excludes"
+    excludes.write_text("*.md\n")
+    global_cfg = tmp_path / "gitconfig"
+    global_cfg.write_text(f"[core]\n\texcludesFile = {excludes}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_cfg))
+    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "index"))
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Mallory")
+    history.init(cfg)
+    hook = cfg.git_dir / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    out = history.commit(cfg, "Capture")
+    assert out["files"] == ["Sources/a.md"]
+    assert log(cfg)[0] == "Hermes|Capture"
+    assert not (tmp_path / "elsewhere.git").exists()
+
+
+def test_interrupted_undo_that_cannot_be_cleaned_up_names_the_fix(cfg, monkeypatch):
+    history.init(cfg)
+    (cfg.git_dir / "REVERT_HEAD").write_text("0" * 40 + "\n")
+    real = history.git
+
+    def failing_abort(c, *args, **kwargs):
+        if args[:2] == ("revert", "--abort"):
+            return subprocess.CompletedProcess(args, 1, "", "nope")
+        return real(c, *args, **kwargs)
+
+    monkeypatch.setattr(history, "git", failing_abort)
+    with pytest.raises(ToolError) as e:
+        history.commit(cfg, "Capture")
+    assert f"git --git-dir={cfg.git_dir} --work-tree={cfg.vault_dir} revert --abort" in str(e.value)

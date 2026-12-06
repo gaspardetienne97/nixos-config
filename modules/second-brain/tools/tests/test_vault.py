@@ -297,3 +297,36 @@ def test_write_waits_for_the_vault_lock(cfg, monkeypatch):
         os.close(fd)
     assert not (cfg.vault_dir / "Sources/a.md").exists()
     vault.create(cfg, "Sources/a.md", "a\n")
+
+
+def test_owner_edit_during_the_write_is_not_overwritten(cfg, monkeypatch):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    real = history.store_blob
+
+    def owner_edits_meanwhile(c, text):
+        put(cfg, "30-Resources/AI.md", "# AI\nphone\n")
+        return real(c, text)
+
+    monkeypatch.setattr(history, "store_blob", owner_edits_meanwhile)
+    with pytest.raises(ToolError, match="changed since it was read") as e:
+        vault.append_learned(cfg, "30-Resources/AI.md", "x", h)
+    assert e.value.code == CONFLICT
+    assert (cfg.vault_dir / "30-Resources/AI.md").read_text() == "# AI\nphone\n"
+    assert not cfg.pending_file.exists()
+    assert not list((cfg.vault_dir / "30-Resources").glob(".sb-tmp-*"))
+
+
+def test_note_created_during_the_create_is_not_overwritten(cfg, monkeypatch):
+    real = history.store_blob
+
+    def owner_creates_meanwhile(c, text):
+        put(cfg, "Sources/a.md", "phone\n")
+        return real(c, text)
+
+    monkeypatch.setattr(history, "store_blob", owner_creates_meanwhile)
+    with pytest.raises(ToolError) as e:
+        vault.create(cfg, "Sources/a.md", "agent\n")
+    assert e.value.code == CONFLICT
+    assert (cfg.vault_dir / "Sources/a.md").read_text() == "phone\n"
+    assert not cfg.pending_file.exists()

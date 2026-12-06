@@ -142,7 +142,9 @@ def _check_hash(cfg: Config, rel: str, expected: str) -> str | None:
 
 
 @_locked
-def write(cfg: Config, rel: str, text: str, exclusive: bool = False) -> dict[str, Any]:
+def write(
+    cfg: Config, rel: str, text: str, exclusive: bool = False, expected: str | None = None
+) -> dict[str, Any]:
     """Atomic write (temp file + rename in the same directory), then journal.
 
     With `exclusive`, the temp file is published with link(2), which fails if
@@ -151,6 +153,10 @@ def write(cfg: Config, rel: str, text: str, exclusive: bool = False) -> dict[str
 
     The note's current state is committed first if a device changed it, so
     the next agent commit holds only the agent's change.
+
+    `expected` (the digest the caller checked) is checked again right before
+    publishing: the snapshot and blob steps run several git processes, and a
+    device may write the note meanwhile.
     """
     history.snapshot_path(cfg, rel)
     post = history.store_blob(cfg, text)
@@ -161,6 +167,8 @@ def write(cfg: Config, rel: str, text: str, exclusive: bool = False) -> dict[str
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
         os.chmod(tmp, 0o660)
+        if expected is not None:
+            _check_hash(cfg, rel, expected)
         if exclusive:
             try:
                 os.link(tmp, path)
@@ -183,7 +191,7 @@ def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
     _check_writable(rel)
     if current(cfg, rel) is not None:
         raise ToolError(f"{rel} already exists; read it and append instead", code=CONFLICT)
-    return write(cfg, rel, text, exclusive=True)
+    return write(cfg, rel, text, exclusive=True, expected=ABSENT)
 
 
 def insert_under_heading(text: str, heading: str, line: str) -> str:
@@ -221,7 +229,7 @@ def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[st
     line = f"- {body}"
     if line in text.splitlines():
         return {"path": rel, "hash": digest(text), "unchanged": True}
-    return write(cfg, rel, insert_under_heading(text, LEARNED, line))
+    return write(cfg, rel, insert_under_heading(text, LEARNED, line), expected=expected)
 
 
 @_locked
@@ -235,7 +243,7 @@ def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
         raise ToolError(f"{rel} is not agent-maintained; append under {LEARNED} instead", code=INVALID)
     if frontmatter(text).get("maintained_by") != "agent":
         raise ToolError("the new text must keep maintained_by: agent in its frontmatter", code=INVALID)
-    return write(cfg, rel, text)
+    return write(cfg, rel, text, expected=expected)
 
 
 @_locked
@@ -244,7 +252,7 @@ def seed_meta(cfg: Config) -> list[str]:
     for rel, text in META_SEED.items():
         if current(cfg, rel) is None:
             try:
-                write(cfg, rel, text, exclusive=True)
+                write(cfg, rel, text, exclusive=True, expected=ABSENT)
             except ToolError as err:
                 if err.code != CONFLICT:  # CONFLICT: it appeared meanwhile; keep it
                     raise

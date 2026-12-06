@@ -21,6 +21,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from collections.abc import Iterator
@@ -54,10 +55,17 @@ _held: dict[Path, int] = {}
 os.register_at_fork(after_in_child=_held.clear)
 
 
-def git(
-    cfg: Config, *args: str, check: bool = True, input: str | None = None
-) -> subprocess.CompletedProcess[str]:
-    cmd = [
+def _git_env() -> dict[str, str]:
+    """The caller's environment without any GIT_* variable (GIT_DIR, GIT_INDEX_FILE,
+    GIT_AUTHOR_*, ...) and without system or user git config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    return env
+
+
+def _git_cmd(cfg: Config, args: tuple[str, ...]) -> list[str]:
+    return [
         "git",
         "--literal-pathspecs",  # journaled paths are file names, never globs
         f"--git-dir={cfg.git_dir}",
@@ -66,15 +74,27 @@ def git(
         "-c", f"user.email={AGENT_EMAIL}",
         "-c", "commit.gpgsign=false",
         "-c", "core.quotepath=false",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "core.autocrlf=false",
+        # Auto-maintenance must finish under our lock: a detached one would
+        # still hold git's lock files when _recover deletes them.
+        "-c", "maintenance.autoDetach=false",
+        "-c", "gc.autoDetach=false",
         *args,
     ]  # fmt: skip
+
+
+def git(
+    cfg: Config, *args: str, check: bool = True, input: str | None = None
+) -> subprocess.CompletedProcess[str]:
     # cwd = the vault root, so pathspecs and output paths are vault-relative.
     # Bytes, decoded by hand: text mode would turn "\r\n" (and a lone "\r") into "\n".
     raw = subprocess.run(
-        cmd,
+        _git_cmd(cfg, args),
         capture_output=True,
         input=None if input is None else input.encode("utf-8", "surrogateescape"),
         cwd=cfg.vault_dir,
+        env=_git_env(),
     )
     res = subprocess.CompletedProcess(
         raw.args,
@@ -89,7 +109,10 @@ def git(
 
 @contextmanager
 def locked(cfg: Config) -> Iterator[None]:
-    """Hold the vault lock (reentrant within a process); recover on first entry."""
+    """Hold the vault lock (reentrant within a process); recover on first entry.
+
+    Never fork without exec while holding it: the child would share the flock.
+    """
     path = cfg.state_dir / "vault.lock"
     if path in _held:
         _held[path] += 1
@@ -132,7 +155,10 @@ def _recover(cfg: Config) -> None:
         # conflict markers before anything commits them.
         git(cfg, "revert", "--abort", check=False)
         if (cfg.git_dir / "REVERT_HEAD").exists() or (cfg.git_dir / "sequencer").exists():
-            raise ToolError("an interrupted undo could not be cleaned up; ask the owner to check the vault")
+            fix = shlex.join(
+                ["git", f"--git-dir={cfg.git_dir}", f"--work-tree={cfg.vault_dir}", "revert", "--abort"]
+            )
+            raise ToolError(f"an interrupted undo could not be cleaned up; ask the owner to run: {fix}")
     if _has_head(cfg):
         git(cfg, "reset", "-q")  # index = HEAD: nothing half-staged gets committed
 
@@ -157,7 +183,10 @@ def init(cfg: Config) -> dict[str, Any]:
         if _has_head(cfg):
             return {"created": False}
         subprocess.run(
-            ["git", "init", "-q", "--bare", "-b", "main", str(cfg.git_dir)], check=True, capture_output=True
+            ["git", "init", "-q", "--bare", "-b", "main", str(cfg.git_dir)],
+            check=True,
+            capture_output=True,
+            env=_git_env(),
         )
         git(cfg, "symbolic-ref", "HEAD", "refs/heads/main")  # unborn: just names the branch
         git(cfg, "config", "core.bare", "false")
@@ -196,11 +225,40 @@ def _commit_devices(cfg: Config) -> str | None:
     return _head(cfg)
 
 
+def _on_disk_blob(cfg: Config, rel: str) -> str | None:
+    """The blob id of the file at `rel` as stored, or None if there is no file."""
+    path = cfg.vault_dir / rel
+    if not path.is_file() or path.is_symlink():
+        return None
+    return git(cfg, "hash-object", "--no-filters", "--", rel).stdout.strip()
+
+
+def _pending_blob(cfg: Config, rel: str) -> str | None:
+    """The blob of the agent's last uncommitted write to `rel`, if any."""
+    text = ""
+    for journal in (_inflight(cfg), _claimed(cfg), cfg.pending_file):  # oldest first
+        if journal.exists():
+            text += journal.read_text(encoding="utf-8", errors="replace") + "\n"
+    return _journal_entries(text).get(rel)
+
+
 def snapshot_path(cfg: Config, rel: str) -> str | None:
     """Before the agent writes `rel`: commit its current state if it differs
-    from HEAD (edited, deleted or new on a device), as Devices."""
+    from HEAD (edited, deleted or new on a device), as Devices.
+
+    If the agent already wrote `rel` since the last commit, the difference is
+    the agent's own: nothing to do, unless a device changed it on top, in which
+    case the pending agent writes are committed first (the device edit then
+    lands in its own commit after them).
+    """
     with locked(cfg):
         init(cfg)
+        pending = _pending_blob(cfg, rel)
+        if pending is not None:
+            if _on_disk_blob(cfg, rel) == pending:
+                return None
+            _, _, after = _commit_pending(cfg, "Agent writes before a device edit")
+            return after
         tracked = bool(git(cfg, "ls-files", "-z", "--", rel).stdout)
         if not (tracked or os.path.lexists(cfg.vault_dir / rel)):
             return None
@@ -230,6 +288,16 @@ def _sane(rel: str) -> bool:
 
 
 def _parse_journal(cfg: Config, text: str) -> dict[str, str]:
+    """{path: blob of the agent's last write}, for blobs that exist."""
+    entries = _journal_entries(text)
+    if entries:  # a missing blob would fail every commit from now on
+        out = git(cfg, "cat-file", "--batch-check", input="".join(f"{p}\n" for p in entries.values()))
+        missing = {ln.split()[0] for ln in out.stdout.splitlines() if ln.endswith(" missing")}
+        entries = {rel: post for rel, post in entries.items() if post not in missing}
+    return entries
+
+
+def _journal_entries(text: str) -> dict[str, str]:
     """{path: blob of the agent's last write}; unreadable lines are skipped."""
     entries: dict[str, str] = {}
     for line in text.split("\n"):  # not splitlines(): JSON keeps "\n" out of a line
@@ -241,10 +309,6 @@ def _parse_journal(cfg: Config, text: str) -> dict[str, str]:
         if isinstance(rel, str) and isinstance(post, str) and OID.fullmatch(post) and _sane(rel):
             entries.pop(rel, None)
             entries[rel] = post
-    if entries:  # a missing blob would fail every commit from now on
-        out = git(cfg, "cat-file", "--batch-check", input="".join(f"{p}\n" for p in entries.values()))
-        missing = {ln.split()[0] for ln in out.stdout.splitlines() if ln.endswith(" missing")}
-        entries = {rel: post for rel, post in entries.items() if post not in missing}
     return entries
 
 
