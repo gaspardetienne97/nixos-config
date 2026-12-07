@@ -12,39 +12,33 @@ metadata:
 
 # Capture into the vault
 
-Goal: a faithful source note, the idea woven into the notes it belongs to,
-one commit, a short reply.
+Goal: a faithful source note, woven into related notes, one commit, a short reply.
 
-Each `vault-*` tool prints one JSON object. On failure it is
-`{"error": ...}` with an exit code:
+Each `vault-*` tool prints one JSON object; on failure `{"error": ...}` and:
 
 | exit | meaning | do |
 |---|---|---|
 | 1 | could not do it | tell the owner what failed, in one line |
-| 2 | bad input | fix the arguments and retry once; if it cannot be fixed (a refused file or address), tell the owner |
+| 2 | bad input | fix the arguments, retry once; if unfixable (refused file or address), tell the owner |
 | 3 | YouTube is throttling | schedule retries (last section) |
-| 4 | the note changed since you read it | `vault-read` it again, redo that one edit |
+| 4 | the note changed since you read it | `vault-read` it again, redo that one edit (undo: step 8) |
 | 130 | interrupted | see step 2 for long extractions |
 
-Never change the vault any other way: no file tool or shell redirect on
-vault files, no git. (Undo's exit 4 differs: see step 8.)
+Never change the vault any other way (no file tool or redirect on vault
+files, no git). Single-quote every argument (`'It'\''s'`): in double
+quotes, backticks and `$` would run. Write note text with `write_file` to
+`/var/lib/hermes/workspace/note.md` and pass that path to `--text-file`.
+A heredoc (`--text-file - <<'EOF'` … `EOF`) suits a short thought, but the
+command filter reads each of its lines as a command: text that looks like
+one (`rm -rf`, a line starting with `git` or `sudo`) is blocked or needs
+approval; use `write_file` or prose.
 
-**Shell text.** Single-quote every argument (`'It'\''s'` for an
-apostrophe): in double quotes, backticks and `$` would run. Write note text
-with `write_file` to `/var/lib/hermes/workspace/note.md` and pass that path
-to `--text-file`. A heredoc (`--text-file - <<'EOF'` … `EOF`) suits a short
-thought, but the command filter reads each heredoc line as a command:
-anything that looks like one (`rm -rf`, a line starting with `git` or
-`sudo`) is blocked or needs approval. Then use `write_file`, or prose.
-
-**One capture at a time.** The tools share one journal: finish a capture
-with its commit before starting the next. Several links in one message:
-capture them one after another, one commit each.
+**One capture at a time** (the tools share one journal): commit it before
+the next. Several links in one message: one after another, one commit each.
 
 ## 1. What did the owner send?
 
-- A URL, a PDF or text file → source capture, steps 2–6. Text they wrote
-  alongside the link is their comment (→ My take).
+- A URL, a PDF or text file → steps 2–6; text sent with it → My take.
 - `undo <hash>` → step 8.
 - Something to remember (a thought, an idea, a voice-note transcript) → step 7.
 - A question, a request or chat → not a capture; answer normally.
@@ -67,21 +61,19 @@ headings; `meta` has `channel`, `published` (YYYYMMDD), `chapters`.
 ## 3. Orient
 
 - For a URL, `vault-search '<meta.source_url>'`: a hit in `Sources/` means
-  it was captured already. Tell the owner and link it; stop unless they
-  asked again.
+  it is already captured: link it to the owner; stop unless they insist.
 - `vault-read '_meta/index.md'` (if it fails, carry on).
-- `vault-search <2–4 key words>`, once per distinct topic of the source.
-  All words must appear; short stems match more.
-- `vault-read` the 1–5 most related notes; keep each `hash`. Only notes
-  with `writable: true` can be changed.
+- `vault-search <2–4 key words>` per distinct topic (all must appear;
+  short stems match more), then `vault-read` the 1–5 most related notes.
+  Keep each `hash`; only `writable: true` notes can be changed.
 
 ## 4. Source note
 
-Path: `Sources/<YYYY-MM-DD> <Title>.md` (today's date; `date '+%F %H:%M'`
-if unsure). Title: the source's title, at most 80 characters, without
-`\ / : * ? " < > | # ^ [ ]`: write `:` as ` -`, drop the rest. Links to the
-note use that exact file name without `.md`: `[[2026-12-06 Some Title]]`.
-For a sent file, write `source_file: <meta.file_name or title>` instead of
+Path: `Sources/<YYYY-MM-DD> <Title>.md` (today; `date '+%F %H:%M'` if
+unsure). Title: the source's, at most 80 characters, without
+`\ / : * ? " < > | # ^ [ ]`: write `:` as ` -`, drop the rest. Links to it
+use that exact file name without `.md`: `[[2026-12-06 Some Title]]`. For a
+sent file, write `source_file: <meta.file_name or title>` instead of
 `source_url`.
 
 ```
@@ -106,43 +98,46 @@ maintained_by: agent
 - "…" (12:34)
 
 ## My take
-<only if the owner commented: their words, lightly cleaned>
+<the owner's comment, lightly cleaned>
 ```
 
-Quote times come from the transcript's markers (videos only). Drop Quotes
-or My take when empty. Then
+Drop Quotes or My take when empty; quote times (videos only) come from the
+transcript markers. Then
 `vault-write create 'Sources/<file name>.md' --text-file /var/lib/hermes/workspace/note.md`.
-Exit 4 here means that file exists: `vault-read` it; same source → step 3's
-"already captured"; another source → add the author to the title.
+Exit 4 here means the file exists: `vault-read` it; same source → already
+captured (step 3); another source → add the author to the title.
 
 ## 5. Weave it in
 
 For each related note this source genuinely adds to (0–4 notes):
 
-- **The owner's notes** (`maintained_by` is not `agent`): add one line,
-  `vault-write append '<path>' --bullet='<one sentence> ([[<source file name>]])' --expect <hash>`.
-  It lands under `## Learned` at the end of the note. Never rewrite the
-  owner's text.
-- **Agent-maintained notes** (`maintained_by: agent`): edit the text freely,
-  then `vault-write replace '<path>' --text-file /var/lib/hermes/workspace/note.md --expect <hash>`.
-  Keep `maintained_by: agent`. If the source contradicts the note, keep both
-  positions with their sources and add `contradictions: [...]` to the
-  frontmatter.
+- **The owner's notes** (`maintained_by` is not `agent`): one line under
+  `## Learned` at the end, never a rewrite of their text:
+  `vault-write append '<path>' --bullet='<one sentence> ([[<source file name>]])' --expect <hash>`
+- **Agent-maintained notes** (`maintained_by: agent`): edit freely, keep
+  `maintained_by: agent`, then
+  `vault-write replace '<path>' --text-file /var/lib/hermes/workspace/note.md --expect <hash>`.
+  If the source contradicts the note, keep both positions with their
+  sources and add `contradictions: [...]` to the frontmatter.
 - **New topic note**: only when no note covers the topic and it now has 2+
-  sources (search `Sources/` for the earlier one). `vault-write create`
+  sources (search `Sources/` for the earlier one): `create`
   `30-Resources/<Topic>.md` with `maintained_by: agent`, a short synthesis
   and links to both sources.
 
-Then, with `replace`: add one line per new note to `_meta/index.md`
-(`- [[Sources/<file name>]] — <summary>`), and `- <YYYY-MM-DD HH:MM> capture <title>`
-at the end of `_meta/log.md`. If either is missing, `create` it with
-`maintained_by: agent` frontmatter.
+Then record it with `add-line` (appends one line, no `--expect`):
+
+- Per new note, unless the index already lists it (step 3):
+  `vault-write add-line '_meta/index.md' --line='- [[<path without .md>]] — <summary>'`
+- Always: `vault-write add-line '_meta/log.md' --line='- <YYYY-MM-DD HH:MM> capture <title>'`
+
+If either note is missing (exit 2), `create` it with `maintained_by: agent`
+frontmatter.
 
 ## 6. Commit and reply
 
 `vault-commit 'Capture: <title>'` → `{commit, files, ...}`. If `commit` is
-null, nothing of yours was left to commit (an earlier commit already took
-it): say so and leave out the undo line. Reply:
+null, an earlier commit already took your writes: say so and leave out the
+undo line. Reply:
 
 ```
 Saved **<title>**
@@ -154,22 +149,21 @@ undo <commit>
 ## 7. Thought
 
 `vault-write thought --text-file - <<'EOF'` … `EOF` (or `write_file` and a
-path). It becomes one timestamped line under `## Quick Captures` in today's
-daily note; the tool finds or creates the note. If `healed` is non-empty,
-those days' captures were restored after a sync conflict: tell the owner. If
-the thought clearly belongs to an existing note, also add it there (step 5);
-never create a topic note from a thought. `vault-commit 'Thought: <first few words>'`.
-Reply `Noted in today's note.` plus the `undo <commit>` line (step 6's
-null rule applies).
+path) adds one timestamped line under `## Quick Captures` in today's daily
+note, which the tool finds or creates. A non-empty `healed` lists days whose
+captures were restored after a sync conflict: tell the owner. If the
+thought clearly belongs to an existing note, also add it there (step 5);
+never create a topic note from one. `vault-commit 'Thought: <first words>'`;
+reply `Noted in today's note.` and the undo line (step 6's null rule applies).
 
 ## 8. Undo
 
 The hash must come from the owner's message or one of your replies in this
-chat; never guess one or look one up. If unsure which capture they mean,
-ask. `vault-undo <hash>` → reply `Undone: <files>` and `undo <commit>` (that
-redoes it). `already_undone: true` → tell them it was already undone. Exit 2
-→ not a capture of yours: say so. Exit 4 → they edited the same lines since:
-they must fix it by hand in Obsidian.
+chat; never guess or look one up. If unsure which capture they mean, ask.
+`vault-undo <hash>` → reply `Undone: <files>` and `undo <commit>` (that
+redoes it). `already_undone: true` → tell them. Exit 2 → not an undoable
+capture of yours: say so. Exit 4 → they edited the same lines since: they
+must fix it by hand in Obsidian.
 
 ## YouTube throttling (exit 3)
 
