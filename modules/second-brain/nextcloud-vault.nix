@@ -66,6 +66,11 @@ in
         ${occ} files_external:applicable --add-user=${user} "$id"
         ${occ} files_external:option "$id" filesystem_check_changes 1
         ${occ} files_external:option "$id" enable_sharing false
+        # Nextcloud Text re-saves a Markdown file in its own format (blank
+        # lines, escaping) once it is open for editing, which can mangle
+        # Obsidian frontmatter and [[links]]. Open files read-only; its Edit
+        # button still switches a file to editing. Applies to all users.
+        ${occ} config:app:set text open_read_only_enabled --value=true --type=boolean
       '';
     };
 

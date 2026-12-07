@@ -2393,11 +2393,13 @@ is lost):
    - "Change the remote base directory": `Obsidian`.
    - Check: "Check connectivity" succeeds. Then **Sync** once (pull).
    - Auto sync: every 1 minute; sync on save: on.
-   - **Conflict handling: pick the option that keeps both versions (or
-     merges), never "keep newer/larger".** The agent's hash check only sees
-     edits that already reached the server; an offline phone edit to a note
-     the agent appended to meanwhile is a conflict Remotely Save resolves, and
-     git cannot recover a side that never reached the server.
+   - **Conflict handling: "keep newer".** Free Remotely Save only offers
+     keep newer/larger; merge-or-duplicate ("Smart Conflict") is PRO. Risk
+     accepted 2026-12-07: a conflict needs the phone and the agent to change
+     the same note before the phone syncs (mostly today's daily note). Phone
+     wins → the agent's thought lines self-heal from the ledger, the rest is
+     in git. Agent wins → the unsynced phone edit is lost (never reached the
+     server, so git never saw it). Upgrade to PRO if that ever happens.
 3. **Mac** (when wanted): Nextcloud desktop client, log in, sync only the
    `Obsidian` folder; open it as a vault in Obsidian.
 4. **Syncthing on the phone:** remove the "Obsidian" folder share, then
