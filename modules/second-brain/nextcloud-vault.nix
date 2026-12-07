@@ -15,6 +15,7 @@ let
   cfg = config.modules.secondBrain;
   occ = lib.getExe config.services.nextcloud.occ;
   mountPoint = "/Obsidian";
+  user = lib.escapeShellArg cfg.nextcloudUser;
   scanRequest = "${config.services.hermes-agent.stateDir}/second-brain/nextcloud-scan-request";
   findMount = ''${occ} files_external:list --output=json | jq -r '.[] | select(.mount_point == "${mountPoint}") | .mount_id' | head -n1'';
 in
@@ -27,9 +28,13 @@ in
       }
     ];
 
-    # Local external storage must be allowed explicitly since Nextcloud 22.
-    services.nextcloud.settings.files_external_allow_create_new_local = true;
+    # No files_external_allow_create_new_local: in Nextcloud 35 it only gates
+    # creating local mounts from the web UI/API (StoragesController); occ
+    # creates this one regardless.
     users.users.nextcloud.extraGroups = [ "vault" ];
+    # php-fpm keeps the groups it started with; restart it once so Nextcloud
+    # can read the vault. (occ and nextcloud-cron start fresh every run.)
+    systemd.services.phpfpm-nextcloud.restartTriggers = [ "second-brain-vault-group" ];
 
     systemd.services.nextcloud-vault-mount = {
       description = "Mount the Obsidian vault into Nextcloud";
@@ -43,13 +48,22 @@ in
         User = "nextcloud";
       };
       script = ''
+        set -o pipefail
         ${occ} app:enable files_external
         id=$(${findMount})
         if [ -z "$id" ]; then
-          ${occ} files_external:create ${mountPoint} local null::null -c datadir=${cfg.vaultDir}
-          id=$(${findMount})
+          # Restricted from the start: a mount without applicable users or
+          # groups is visible to every Nextcloud user. With --output=json,
+          # create prints just the new id.
+          id=$(${occ} files_external:create --output=json \
+            --applicable-user=${user} \
+            ${mountPoint} local null::null -c datadir=${cfg.vaultDir})
         fi
-        ${occ} files_external:applicable --add-user=${cfg.nextcloudUser} "$id"
+        case "$id" in
+          "" | *[!0-9]*) echo "unexpected files_external mount id: $id" >&2; exit 1 ;;
+        esac
+        # Also repairs a mount created global by an earlier version.
+        ${occ} files_external:applicable --add-user=${user} "$id"
         ${occ} files_external:option "$id" filesystem_check_changes 1
         ${occ} files_external:option "$id" enable_sharing false
       '';

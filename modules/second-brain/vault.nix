@@ -16,6 +16,13 @@ in
       "A+ ${cfg.vaultDir} - - - - default:group:vault:rwX,group:vault:rwX"
       "d ${cfg.vaultDir}/Sources 2770 ${owner} vault - -"
       "d ${cfg.vaultDir}/_meta 2770 ${owner} vault - -"
+    ]
+    # Mounted read-only into the agent's unit (hermes.nix), so they must
+    # exist before it starts. `-` leaves existing modes and owners alone.
+    ++ map (d: "d ${cfg.vaultDir}/${d} - - - -") [
+      ".obsidian"
+      "Templates"
+      "40-Archive"
     ];
   };
 }

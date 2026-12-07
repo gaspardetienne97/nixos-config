@@ -39,6 +39,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        # `or false`: keeps working once modules/knowledge-agent is deleted.
+        assertion = !(config.modules.knowledgeAgent.enable or false);
+        message = "Disable modules.knowledgeAgent before enabling modules.secondBrain (both configure services.hermes-agent).";
+      }
+    ];
+
     services.hermes-agent = {
       enable = true;
       addToSystemPackages = true;
@@ -187,6 +195,11 @@ in
       # (/etc/resolv.conf: 100.100.100.100 and fd7a:115c:a1e0::53), which sit
       # inside the denied CGNAT/ULA ranges, so they are allowed explicitly.
       # Phase 3's SearXNG on 127.0.0.1 will need its own allow entry.
+      # Phase 2's dashboard/api_server needs TCP loopback too (wake.py posts
+      # to its own API, cron forwards through it): plan a narrow route then
+      # rather than lifting the 127.0.0.0/8 deny.
+      # The IP filter only sees sockets with addresses; Unix sockets of local
+      # services are closed separately by InaccessiblePaths below.
       IPAddressAllow = [
         "100.100.100.100/32"
         "fd7a:115c:a1e0::53/128"
@@ -202,9 +215,19 @@ in
         "fc00::/7"
         "fe80::/10"
       ];
+      # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
+      # PostgreSQL, Avahi, CUPS); `-` tolerates the ones not running.
+      InaccessiblePaths = [
+        "-/run/tailscale"
+        "-/run/postgresql"
+        "-/run/avahi-daemon"
+        "-/run/cups"
+      ];
       TemporaryFileSystem = [ "/vault:ro" ];
       BindPaths = [ cfg.vaultDir ];
-      BindReadOnlyPaths = map (d: "-${cfg.vaultDir}/${d}") [
+      # No `-`: a missing folder must fail the unit, not silently leave it
+      # writable once created. vault.nix's tmpfiles rules create them.
+      BindReadOnlyPaths = map (d: "${cfg.vaultDir}/${d}") [
         ".obsidian"
         "Templates"
         "40-Archive"
@@ -212,9 +235,20 @@ in
     };
 
     # OAuth tokens, Telegram state, sessions DB, vault history, raw texts.
-    services.restic.backups = lib.mkIf config.modules.backup.enable {
-      homelab-local = lib.mkIf config.modules.backup.enableLocalBackup { paths = [ hcfg.stateDir ]; };
-      homelab-remote = lib.mkIf config.modules.backup.enableRemoteBackup { paths = [ hcfg.stateDir ]; };
-    };
+    # The Whisper models and Hermes' own caches download again on demand.
+    services.restic.backups =
+      let
+        stateBackup = {
+          paths = [ hcfg.stateDir ];
+          exclude = [
+            "${stateDir}/whisper-models"
+            "${hcfg.stateDir}/.cache"
+          ];
+        };
+      in
+      lib.mkIf config.modules.backup.enable {
+        homelab-local = lib.mkIf config.modules.backup.enableLocalBackup stateBackup;
+        homelab-remote = lib.mkIf config.modules.backup.enableRemoteBackup stateBackup;
+      };
   };
 }
