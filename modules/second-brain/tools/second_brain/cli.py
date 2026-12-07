@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
 from typing import Any, NoReturn
 
 from . import daily, history, vault
@@ -18,19 +17,38 @@ from .common import INVALID, ToolError, config, emit, run_cli
 # extraction passed by mistake.
 MAX_TEXT_BYTES = 1024 * 1024
 
+EPILOG = """\
+Prints one JSON object. Exit codes:
+  0 ok
+  1 failed
+  2 bad input (fix and retry)
+  3 rate limited (retry later)
+  4 conflict (vault-read again, redo the edit)"""
+
+DASH_HINT = "(if a value starts with '-', write --opt=VALUE, or put -- before positional arguments)"
+PATH_HELP = "vault-relative path, e.g. '30-Resources/AI coding.md'"
+EXPECT_HELP = "the note's hash from vault-read"
+
 
 class _Parser(argparse.ArgumentParser):
     """An ArgumentParser whose usage errors are one JSON object on stdout (exit 2).
 
-    Subparsers inherit the class (add_subparsers defaults parser_class to it).
+    Subparsers inherit the class (add_subparsers defaults parser_class to it),
+    and with it these defaults: no abbreviated options (--text must not
+    silently mean --text-file) and the exit-code epilog.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        kwargs.setdefault("epilog", EPILOG)
+        kwargs.setdefault("formatter_class", argparse.RawDescriptionHelpFormatter)
         if sys.version_info >= (3, 14):
             kwargs.setdefault("color", False)  # no ANSI escapes in the JSON usage
         super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
+        if "expected one argument" in message or "required" in message:
+            message = f"{message} {DASH_HINT}"
         emit({"error": f"{self.prog}: {message}", "usage": self.format_usage().strip()})
         sys.exit(INVALID)
 
@@ -47,6 +65,12 @@ def _positive(value: str) -> int:
 
 def _text(path: str) -> str:
     """The UTF-8 text of `path` (or stdin for "-"), at most MAX_TEXT_BYTES."""
+    if path == "-" and sys.stdin.isatty():  # would wait forever for input
+        raise ToolError(
+            "--text-file - reads stdin, but nothing was piped in; use a heredoc: "
+            "vault-write thought --text-file - <<'EOF' ... EOF",
+            code=INVALID,
+        )
     try:
         if path == "-":
             data = sys.stdin.buffer.read(MAX_TEXT_BYTES + 1)
@@ -54,7 +78,10 @@ def _text(path: str) -> str:
             with open(path, "rb") as f:
                 data = f.read(MAX_TEXT_BYTES + 1)
     except OSError as err:
-        raise ToolError(f"cannot read {path}: {err}", code=INVALID) from err
+        raise ToolError(
+            f"--text-file takes a file path or -, not the text itself (cannot read {path}: {err})",
+            code=INVALID,
+        ) from err
     if len(data) > MAX_TEXT_BYTES:
         raise ToolError(
             f"{path} is larger than {MAX_TEXT_BYTES // 1024} KiB; a note should be much shorter",
@@ -71,7 +98,7 @@ def extract_main() -> None:
         prog="vault-extract",
         description="Extract an article, YouTube video, PDF or text file. Full text is saved to raw_path.",
     )
-    p.add_argument("source", help="URL or local file path")
+    p.add_argument("source", help="URL, or a file from the Telegram document cache")
     a = p.parse_args()
 
     def run() -> dict[str, Any]:
@@ -84,34 +111,44 @@ def extract_main() -> None:
 
 def read_main() -> None:
     p = _Parser(prog="vault-read", description="Read a note; returns text and hash.")
-    p.add_argument("path", help="vault-relative path, e.g. '30-Resources/AI coding.md'")
+    p.add_argument("path", help=PATH_HELP)
     a = p.parse_args()
     run_cli(lambda: vault.read(config(), a.path))
 
 
 def search_main() -> None:
     p = _Parser(prog="vault-search", description="Find notes containing all terms.")
-    p.add_argument("terms", nargs="+")
-    p.add_argument("--limit", type=_positive, default=30)
+    p.add_argument("terms", nargs="+", help="words that must all appear in the note's path or text")
+    p.add_argument("--limit", type=_positive, default=30, help="most results to return (default 30)")
     a = p.parse_args()
     run_cli(lambda: vault.search(config(), " ".join(a.terms), a.limit))
 
 
 def write_main() -> None:
     p = _Parser(prog="vault-write", description="The only way to change the vault.")
-    sub = p.add_subparsers(dest="op", required=True)
-    c = sub.add_parser("create", help="new note (fails if it exists)")
-    c.add_argument("path")
+    sub = p.add_subparsers(dest="op", required=True, metavar="{create,append,replace,thought}")
+    c = sub.add_parser("create", help="new note (fails if it exists)", description="Create a new note.")
+    c.add_argument("path", help=PATH_HELP)
     c.add_argument("--text-file", required=True, help="file with the full note, or - for stdin")
-    ap = sub.add_parser("append", help="add a bullet under '## Learned'")
-    ap.add_argument("path")
-    ap.add_argument("--bullet", required=True)
-    ap.add_argument("--expect", required=True, help="hash from vault-read")
-    r = sub.add_parser("replace", help="rewrite an agent-maintained note")
-    r.add_argument("path")
-    r.add_argument("--text-file", required=True, help="file with the full note, or - for stdin")
-    r.add_argument("--expect", required=True, help="hash from vault-read")
-    t = sub.add_parser("thought", help="add to today's daily note under '## Quick Captures'")
+    ap = sub.add_parser(
+        "append", help="add a bullet under '## Learned'", description="Add a bullet under '## Learned'."
+    )
+    ap.add_argument("path", help=PATH_HELP)
+    ap.add_argument("--bullet", required=True, help="the bullet's text, one line (a leading '- ' is optional)")
+    ap.add_argument("--expect", required=True, help=EXPECT_HELP)
+    r = sub.add_parser(
+        "replace",
+        help="rewrite an agent-maintained note",
+        description="Rewrite a note whose frontmatter says maintained_by: agent.",
+    )
+    r.add_argument("path", help=PATH_HELP)
+    r.add_argument("--text-file", required=True, help="file with the full new note, or - for stdin")
+    r.add_argument("--expect", required=True, help=EXPECT_HELP)
+    t = sub.add_parser(
+        "thought",
+        help="add to today's daily note under '## Quick Captures'",
+        description="Add a thought to today's daily note under '## Quick Captures'.",
+    )
     t.add_argument("--text-file", required=True, help="file with the thought, or - for stdin")
     a = p.parse_args()
 
@@ -130,14 +167,14 @@ def write_main() -> None:
 
 def commit_main() -> None:
     p = _Parser(prog="vault-commit", description="Commit this capture's writes.")
-    p.add_argument("message")
+    p.add_argument("message", help="one line describing the capture, e.g. 'Capture: <title>'")
     a = p.parse_args()
     run_cli(lambda: history.commit(config(), a.message))
 
 
 def undo_main() -> None:
     p = _Parser(prog="vault-undo", description="Revert one agent commit.")
-    p.add_argument("commit")
+    p.add_argument("commit", help="short hash from vault-commit's `commit` field")
     a = p.parse_args()
     run_cli(lambda: history.undo(config(), a.commit))
 

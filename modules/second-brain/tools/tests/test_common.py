@@ -29,6 +29,24 @@ def test_config_reads_env(monkeypatch):
     assert str(config().document_dir) == "/d"
 
 
+def test_config_rejects_a_non_integer_whisper_limit(monkeypatch):
+    monkeypatch.setenv("SB_WHISPER_MAX_SECONDS", "abc")
+    with pytest.raises(ToolError) as e:
+        config()
+    assert e.value.code == 1
+    assert str(e.value) == "SB_WHISPER_MAX_SECONDS must be an integer, got 'abc'"
+
+
+def test_run_cli_reports_an_interrupt(capsys):
+    def interrupted():
+        raise KeyboardInterrupt
+
+    with pytest.raises(SystemExit) as e:
+        run_cli(interrupted)
+    assert e.value.code == 130
+    assert json.loads(capsys.readouterr().out) == {"error": "interrupted"}
+
+
 def test_run_cli_maps_tool_error(capsys):
     def fail():
         raise ToolError("nope", code=4, hash="abc")

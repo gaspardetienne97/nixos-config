@@ -372,7 +372,15 @@ def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None, 
 
 
 def commit(cfg: Config, message: str) -> dict[str, Any]:
-    agent, before, after = _commit_pending(cfg, message)
+    # One line, never empty: an empty message would leave the Sb-Agent trailer
+    # as the subject (not a trailer, so undo would refuse the commit forever),
+    # and a multi-line one could swallow the trailer into its own paragraph.
+    subject = " ".join(message.split())
+    if not subject:
+        raise ToolError(
+            "empty commit message; describe the capture, e.g. 'Capture: <title>'", code=INVALID
+        )
+    agent, before, after = _commit_pending(cfg, subject)
     return {
         "commit": agent,
         "device_commit": before,

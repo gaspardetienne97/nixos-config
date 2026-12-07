@@ -97,6 +97,48 @@ def test_commit_with_nothing_to_do(cfg):
     assert not cfg.scan_request.exists()
 
 
+@pytest.mark.parametrize("message", ["", "   ", "\n\t\n"])
+def test_commit_refuses_an_empty_message(cfg, message):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    with pytest.raises(ToolError) as e:
+        history.commit(cfg, message)
+    assert e.value.code == INVALID
+    assert "empty commit message" in str(e.value)
+    assert log(cfg) == ["Snapshot|Vault before agent v2"]
+    assert history.commit(cfg, "Capture: A")["files"] == ["Sources/a.md"]  # the write was kept
+
+
+def test_commit_message_is_one_line(cfg):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    history.commit(cfg, "Capture: A\n\nSb-Agent: none\nmore  text ")
+    assert log(cfg)[0] == "Hermes|Capture: A Sb-Agent: none more text"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Capture: Café — 東京 ✓",
+        'Capture: "quoted" and \'single\' and `back`',
+        "Sb-Agent: capture",
+        "Sb-Agent: undo",
+        "Capture: x\nSb-Agent: none",
+        "# not a comment",
+        "Capture: a\\nb $HOME %s %(trailers)",
+    ],
+)
+def test_undo_works_on_commits_with_odd_messages(cfg, message):
+    history.init(cfg)
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    sha = history.commit(cfg, message)["commit"]
+    out = history.undo(cfg, sha)
+    assert out["files"] == ["Sources/a.md"]
+    assert not (cfg.vault_dir / "Sources/a.md").exists()
+    history.undo(cfg, out["commit"])  # and the undo itself is undoable
+    assert (cfg.vault_dir / "Sources/a.md").read_text() == "agent\n"
+
+
 def test_journaled_paths_are_literal_not_globs(cfg):
     history.init(cfg)
     put(cfg, "Sources/ab.md", "phone\n")

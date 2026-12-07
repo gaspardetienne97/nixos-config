@@ -3,7 +3,8 @@
 Every CLI prints exactly one JSON object on stdout. On failure it prints
 {"error": "...", ...} and exits non-zero:
   1 could not do it, 2 invalid input (fix and retry),
-  3 rate limited (retry later), 4 conflict (re-read, redo the edit).
+  3 rate limited (retry later), 4 conflict (re-read, redo the edit),
+  130 interrupted.
 """
 
 from __future__ import annotations
@@ -72,12 +73,17 @@ class Config:
 
 def config() -> Config:
     env = os.environ.get
+    max_seconds = env("SB_WHISPER_MAX_SECONDS", "7200")
+    try:
+        whisper_max_seconds = int(max_seconds)
+    except ValueError:
+        raise ToolError(f"SB_WHISPER_MAX_SECONDS must be an integer, got {max_seconds!r}") from None
     return Config(
         vault_dir=Path(env("SB_VAULT_DIR", "/vault/datastorage/obsidian")),
         state_dir=Path(env("SB_STATE_DIR", "/var/lib/hermes/second-brain")),
         document_dir=Path(env("SB_DOCUMENT_DIR", "/var/lib/hermes/.hermes/cache/documents")),
         whisper_model=env("SB_WHISPER_MODEL", "small"),
-        whisper_max_seconds=int(env("SB_WHISPER_MAX_SECONDS", "7200")),
+        whisper_max_seconds=whisper_max_seconds,
     )
 
 
@@ -242,6 +248,9 @@ def run_cli(fn: Callable[[], Any]) -> None:
     except ToolError as err:
         emit({**err.extra, "error": str(err)})
         sys.exit(err.code)
+    except KeyboardInterrupt:  # SIGINT from the agent's shell (e.g. a timeout)
+        emit({"error": "interrupted"})
+        sys.exit(130)
     except Exception as err:  # the contract: always exactly one JSON object
         traceback.print_exc(file=sys.stderr)
         emit({"error": f"internal error: {type(err).__name__}: {err}"})

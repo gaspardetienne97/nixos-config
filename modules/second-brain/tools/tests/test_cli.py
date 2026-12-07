@@ -127,7 +127,7 @@ def test_bad_config_is_a_json_error(monkeypatch, capsys, cfg, tmp_path):
         ["vault-init"],
     ):
         code, out = run(monkeypatch, capsys, cfg, argv)
-        assert code == 1 and out["error"].startswith("internal error: ValueError"), argv
+        assert (code, out) == (1, {"error": "SB_WHISPER_MAX_SECONDS must be an integer, got 'abc'"}), argv
     assert not cfg.state_dir.exists()  # nothing ran
 
 
@@ -152,7 +152,8 @@ def test_text_file_errors(monkeypatch, capsys, cfg, tmp_path):
     code, out = run(
         monkeypatch, capsys, cfg, ["vault-write", "create", "Sources/A.md", "--text-file", str(tmp_path / "missing")]
     )
-    assert code == INVALID and "cannot read" in out["error"]
+    assert code == INVALID
+    assert out["error"].startswith("--text-file takes a file path or -, not the text itself (cannot read ")
     latin = tmp_path / "latin.md"
     latin.write_bytes("caf\xe9\n".encode("latin-1"))
     code, out = run(monkeypatch, capsys, cfg, ["vault-write", "create", "Sources/A.md", "--text-file", str(latin)])
@@ -184,3 +185,89 @@ def test_init_keeps_an_existing_meta(monkeypatch, capsys, cfg):
     assert code == 0 and out["seeded"] == ["_meta/log.md"]
     assert (cfg.vault_dir / "_meta/index.md").read_text() == "mine\n"
     assert history.git(cfg, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["_meta/log.md"]
+
+
+def test_text_file_stdin_without_a_pipe_is_refused(monkeypatch, capsys, cfg):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"")))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "thought", "--text-file", "-"])
+    assert code == INVALID
+    assert out["error"].startswith("--text-file - reads stdin, but nothing was piped in; use a heredoc")
+    assert not cfg.state_dir.exists()
+
+
+def test_options_are_not_abbreviated(monkeypatch, capsys, cfg, tmp_path):
+    body = tmp_path / "note.md"
+    body.write_text("# A\n")
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "create", "Sources/A.md", "--text", str(body)])
+    assert code == INVALID and "usage" in out
+    assert not (cfg.vault_dir / "Sources/A.md").exists()
+
+
+HINT = "(if a value starts with '-', write --opt=VALUE, or put -- before positional arguments)"
+
+
+@pytest.mark.parametrize(
+    ("argv", "hint"),
+    [
+        (["vault-write", "append", "Sources/x.md", "--bullet", "-x", "--expect", "h"], True),  # expected one argument
+        (["vault-read"], True),  # required
+        (["vault-search", "x", "--limit", "abc"], False),
+    ],
+)
+def test_usage_errors_hint_at_dash_values(monkeypatch, capsys, cfg, argv, hint):
+    code, out = run(monkeypatch, capsys, cfg, argv)
+    assert code == INVALID
+    assert out["error"].endswith(HINT) is hint
+
+
+def test_a_dash_value_works_the_way_the_hint_says(monkeypatch, capsys, cfg, tmp_path):
+    body = tmp_path / "note.md"
+    body.write_text("# A\n")
+    run(monkeypatch, capsys, cfg, ["vault-write", "create", "Sources/A.md", "--text-file", str(body)])
+    h = run(monkeypatch, capsys, cfg, ["vault-read", "Sources/A.md"])[1]["hash"]
+    code, _ = run(monkeypatch, capsys, cfg, ["vault-write", "append", "Sources/A.md", "--bullet=-x", "--expect", h])
+    assert code == 0
+    assert "- -x" in (cfg.vault_dir / "Sources/A.md").read_text()
+
+
+def help_text(monkeypatch, capsys, argv):
+    monkeypatch.setattr(sys, "argv", [*argv, "--help"])
+    with pytest.raises(SystemExit) as e:
+        getattr(cli, argv[0].removeprefix("vault-") + "_main")()
+    assert e.value.code == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["vault-extract"], ["vault-read"], ["vault-search"], ["vault-write"], ["vault-write", "create"],
+        ["vault-write", "append"], ["vault-write", "replace"], ["vault-write", "thought"],
+        ["vault-commit"], ["vault-undo"], ["vault-init"],
+    ],
+)  # fmt: skip
+def test_help_explains_exit_codes(monkeypatch, capsys, argv):
+    text = help_text(monkeypatch, capsys, argv)
+    assert "4 conflict (vault-read again, redo the edit)" in text
+    assert "2 bad input (fix and retry)" in text
+
+
+def test_help_describes_every_argument(monkeypatch, capsys):
+    seen = []
+    original = cli._Parser.add_argument
+
+    def record(self, *args, **kwargs):
+        seen.append((self.prog, args[0], kwargs.get("help")))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(cli._Parser, "add_argument", record)
+    for name in ("extract", "read", "search", "write", "commit", "undo", "init"):
+        help_text(monkeypatch, capsys, [f"vault-{name}"])
+    undocumented = [(prog, arg) for prog, arg, text in seen if not text and arg != "-h"]
+    assert undocumented == []
+    assert {prog for prog, *_ in seen} >= {"vault-write create", "vault-write thought", "vault-undo"}
+    helps = {(prog, arg): text for prog, arg, text in seen}
+    assert helps[("vault-undo", "commit")] == "short hash from vault-commit's `commit` field"
+    for op in ("create", "append", "replace"):
+        assert "vault-relative path" in helps[(f"vault-write {op}", "path")]
