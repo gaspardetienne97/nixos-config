@@ -126,7 +126,7 @@ def search_main() -> None:
 
 def write_main() -> None:
     p = _Parser(prog="vault-write", description="The only way to change the vault.")
-    sub = p.add_subparsers(dest="op", required=True, metavar="{create,append,replace,thought}")
+    sub = p.add_subparsers(dest="op", required=True, metavar="{create,append,replace,add-line,thought}")
     c = sub.add_parser("create", help="new note (fails if it exists)", description="Create a new note.")
     c.add_argument("path", help=PATH_HELP)
     c.add_argument("--text-file", required=True, help="file with the full note, or - for stdin")
@@ -144,6 +144,16 @@ def write_main() -> None:
     r.add_argument("path", help=PATH_HELP)
     r.add_argument("--text-file", required=True, help="file with the full new note, or - for stdin")
     r.add_argument("--expect", required=True, help=EXPECT_HELP)
+    al = sub.add_parser(
+        "add-line",
+        help="add one line at the end of an agent-maintained note (e.g. _meta/index.md, _meta/log.md)",
+        description="Add one line at the end of a note whose frontmatter says maintained_by: agent. "
+        "No --expect needed: it only appends. For the owner's notes use append.",
+    )
+    al.add_argument("path", help=PATH_HELP)
+    al.add_argument(
+        "--line", required=True, help="the line's text, flattened to one line; write --line=VALUE if it starts with '-'"
+    )
     t = sub.add_parser(
         "thought",
         help="add to today's daily note under '## Quick Captures'",
@@ -160,6 +170,8 @@ def write_main() -> None:
             return vault.append_learned(cfg, a.path, a.bullet, a.expect)
         if a.op == "replace":
             return vault.replace(cfg, a.path, _text(a.text_file), a.expect)
+        if a.op == "add-line":
+            return vault.add_line(cfg, a.path, a.line)
         return daily.add_thought(cfg, _text(a.text_file))
 
     run_cli(run)
@@ -188,13 +200,14 @@ def init_main() -> None:
         # created: False). The seeded notes do not exist at snapshot time, so
         # write's snapshot_path commits nothing for them (no Devices commit);
         # they are journaled and committed here as one agent commit, so they are
-        # tracked right away and undoable like any capture. A rerun seeds
-        # nothing and commits nothing. One lock spans all three steps.
+        # tracked right away. Its trailer is `Sb-Agent: seed`, which vault-undo
+        # refuses (undoing it would delete _meta/). A rerun seeds nothing and
+        # commits nothing. One lock spans all three steps.
         cfg = config()
         with history.locked(cfg):
             out = history.init(cfg)
             seeded = vault.seed_meta(cfg)
-            commit = history.commit(cfg, "Seed _meta")["commit"] if seeded else None
+            commit = history.commit(cfg, "Seed _meta", mark=history.SEED)["commit"] if seeded else None
         return {**out, "seeded": seeded, "commit": commit}
 
     run_cli(run)

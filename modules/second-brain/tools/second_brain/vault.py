@@ -48,6 +48,9 @@ ABSENT = "absent"
 FORBIDDEN = re.compile(r'[\x00-\x1f\\:*?"<>|#^\[\]]')
 FORBIDDEN_DESC = 'control characters and \\ : * ? " < > | # ^ [ ]'
 SECTION_END = re.compile(r"#{1,2} ")
+# add_line redoes its append on the fresh text after a concurrent device edit,
+# this many times in all.
+ATTEMPTS = 3
 
 META_SEED = {
     "_meta/index.md": (
@@ -243,6 +246,34 @@ def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
     if frontmatter(text).get("maintained_by") != "agent":
         raise ToolError("the new text must keep maintained_by: agent in its frontmatter", code=INVALID)
     return write(cfg, rel, text, expected=expected)
+
+
+@_locked
+def add_line(cfg: Config, rel: str, line: str) -> dict[str, Any]:
+    """Append one line at the end of an agent-maintained note (e.g. _meta/index.md).
+
+    Append-only, so no --expect: the note is re-read and its hash re-checked
+    right before publishing; a device edit in between (CONFLICT) is retried
+    on the fresh text, ATTEMPTS times in all. Line endings (LF/CRLF) are kept.
+    """
+    rel = normalize(rel)
+    _check_writable(rel)
+    body = " ".join(line.split())  # one line: no injected headings or frontmatter
+    if not body:
+        raise ToolError("empty line", code=INVALID)
+    for attempt in range(ATTEMPTS):
+        text = current(cfg, rel)
+        if text is None:
+            raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
+        if frontmatter(text).get("maintained_by") != "agent":
+            raise ToolError(f"{rel} is not agent-maintained; use append for the owner's notes", code=INVALID)
+        nl = "\r\n" if "\r\n" in text else "\n"
+        try:
+            return write(cfg, rel, text.rstrip("\r\n") + nl + body + nl, expected=digest(text))
+        except ToolError as err:
+            if err.code != CONFLICT or attempt == ATTEMPTS - 1:
+                raise
+    raise AssertionError("unreachable")
 
 
 @_locked

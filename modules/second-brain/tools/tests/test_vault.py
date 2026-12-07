@@ -339,3 +339,99 @@ def test_note_created_during_the_create_is_not_overwritten(cfg, monkeypatch):
     assert e.value.code == CONFLICT
     assert (cfg.vault_dir / "Sources/a.md").read_text() == "phone\n"
     assert not cfg.pending_file.exists()
+
+
+# add_line
+
+AGENT_NOTE = "---\nmaintained_by: agent\n---\n# Index\n\n- [[Sources/A]] — a\n"
+
+
+def test_add_line_appends_to_an_agent_note(cfg):
+    put(cfg, "_meta/index.md", AGENT_NOTE)
+    out = vault.add_line(cfg, "_meta/index.md", "- [[Sources/B]] — b")
+    text = (cfg.vault_dir / "_meta/index.md").read_text()
+    assert text == AGENT_NOTE + "- [[Sources/B]] — b\n"
+    assert out == {"path": "_meta/index.md", "hash": vault.digest(text)}
+    assert journaled(cfg) == ["_meta/index.md"]
+
+
+@pytest.mark.parametrize("ending", ["", "\n\n\n"])
+def test_add_line_leaves_exactly_one_newline_before_the_line(cfg, ending):
+    put(cfg, "_meta/log.md", AGENT_NOTE.rstrip("\n") + ending)
+    vault.add_line(cfg, "_meta/log.md", "x")
+    assert (cfg.vault_dir / "_meta/log.md").read_text() == AGENT_NOTE + "x\n"
+
+
+def test_add_line_refuses_the_owners_notes(cfg):
+    put(cfg, "30-Resources/AI.md", "# AI\n")
+    with pytest.raises(ToolError) as e:
+        vault.add_line(cfg, "30-Resources/AI.md", "x")
+    assert e.value.code == INVALID and "use append for the owner's notes" in str(e.value)
+    assert (cfg.vault_dir / "30-Resources/AI.md").read_text() == "# AI\n"
+    assert not cfg.pending_file.exists()
+
+
+@pytest.mark.parametrize(("rel", "message"), [("_meta/none.md", "no such note"), ("Templates/T.md", "may not write")])
+def test_add_line_refuses_missing_and_unwritable_notes(cfg, rel, message):
+    put(cfg, "Templates/T.md", AGENT_NOTE)
+    with pytest.raises(ToolError) as e:
+        vault.add_line(cfg, rel, "x")
+    assert e.value.code == INVALID and message in str(e.value)
+
+
+def test_add_line_flattens_to_one_line(cfg):
+    put(cfg, "_meta/log.md", AGENT_NOTE)
+    vault.add_line(cfg, "_meta/log.md", "  2026-12-06 10:00\n\n## capture\tA  ")
+    assert (cfg.vault_dir / "_meta/log.md").read_text().endswith("\n- [[Sources/A]] — a\n2026-12-06 10:00 ## capture A\n")
+
+
+@pytest.mark.parametrize("line", ["", "  ", "\n\t"])
+def test_add_line_refuses_an_empty_line(cfg, line):
+    put(cfg, "_meta/log.md", AGENT_NOTE)
+    with pytest.raises(ToolError) as e:
+        vault.add_line(cfg, "_meta/log.md", line)
+    assert e.value.code == INVALID
+    assert (cfg.vault_dir / "_meta/log.md").read_text() == AGENT_NOTE
+
+
+def test_add_line_keeps_crlf(cfg):
+    path = cfg.vault_dir / "_meta/index.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(AGENT_NOTE.replace("\n", "\r\n").encode())
+    vault.add_line(cfg, "_meta/index.md", "x")
+    assert path.read_bytes() == (AGENT_NOTE + "x\n").replace("\n", "\r\n").encode()
+
+
+def test_add_line_retries_when_a_device_edit_lands_mid_write(cfg, monkeypatch):
+    put(cfg, "_meta/log.md", AGENT_NOTE)
+    real = history.snapshot_path
+    calls = []
+
+    def device_edit_then_snapshot(cfg_, rel):
+        calls.append(rel)
+        if len(calls) == 1:
+            put(cfg, "_meta/log.md", AGENT_NOTE + "from the phone\n")
+        return real(cfg_, rel)
+
+    monkeypatch.setattr(history, "snapshot_path", device_edit_then_snapshot)
+    vault.add_line(cfg, "_meta/log.md", "agent")
+    assert len(calls) == 2
+    assert (cfg.vault_dir / "_meta/log.md").read_text() == AGENT_NOTE + "from the phone\nagent\n"
+
+
+def test_add_line_gives_up_with_conflict_after_repeated_device_edits(cfg, monkeypatch):
+    put(cfg, "_meta/log.md", AGENT_NOTE)
+    real = history.snapshot_path
+    calls = []
+
+    def always_edit(cfg_, rel):
+        calls.append(rel)
+        put(cfg, "_meta/log.md", AGENT_NOTE + f"edit {len(calls)}\n")
+        return real(cfg_, rel)
+
+    monkeypatch.setattr(history, "snapshot_path", always_edit)
+    with pytest.raises(ToolError) as e:
+        vault.add_line(cfg, "_meta/log.md", "agent")
+    assert e.value.code == CONFLICT
+    assert len(calls) == vault.ATTEMPTS
+    assert (cfg.vault_dir / "_meta/log.md").read_text() == AGENT_NOTE + "edit 3\n"

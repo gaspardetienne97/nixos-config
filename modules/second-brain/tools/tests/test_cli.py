@@ -243,7 +243,7 @@ def help_text(monkeypatch, capsys, argv):
     "argv",
     [
         ["vault-extract"], ["vault-read"], ["vault-search"], ["vault-write"], ["vault-write", "create"],
-        ["vault-write", "append"], ["vault-write", "replace"], ["vault-write", "thought"],
+        ["vault-write", "append"], ["vault-write", "replace"], ["vault-write", "thought"], ["vault-write", "add-line"],
         ["vault-commit"], ["vault-undo"], ["vault-init"],
     ],
 )  # fmt: skip
@@ -266,8 +266,32 @@ def test_help_describes_every_argument(monkeypatch, capsys):
         help_text(monkeypatch, capsys, [f"vault-{name}"])
     undocumented = [(prog, arg) for prog, arg, text in seen if not text and arg != "-h"]
     assert undocumented == []
-    assert {prog for prog, *_ in seen} >= {"vault-write create", "vault-write thought", "vault-undo"}
+    assert {prog for prog, *_ in seen} >= {"vault-write create", "vault-write add-line", "vault-undo"}
     helps = {(prog, arg): text for prog, arg, text in seen}
     assert helps[("vault-undo", "commit")] == "short hash from vault-commit's `commit` field"
-    for op in ("create", "append", "replace"):
+    for op in ("create", "append", "replace", "add-line"):
         assert "vault-relative path" in helps[(f"vault-write {op}", "path")]
+
+
+def test_the_seed_commit_of_vault_init_cannot_be_undone(monkeypatch, capsys, cfg):
+    sha = run(monkeypatch, capsys, cfg, ["vault-init"])[1]["commit"]
+    code, out = run(monkeypatch, capsys, cfg, ["vault-undo", sha])
+    assert (code, out) == (INVALID, {"error": "the _meta seed cannot be undone"})
+    assert (cfg.vault_dir / "_meta/index.md").exists() and (cfg.vault_dir / "_meta/log.md").exists()
+
+
+def test_add_line(monkeypatch, capsys, cfg):
+    run(monkeypatch, capsys, cfg, ["vault-init"])
+    before = (cfg.vault_dir / "_meta/log.md").read_text()
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "add-line", "_meta/log.md", "--line=- 10:00 captured A"])
+    assert code == 0 and out["path"] == "_meta/log.md"
+    assert (cfg.vault_dir / "_meta/log.md").read_text() == before + "- 10:00 captured A\n"
+    code, out = run(monkeypatch, capsys, cfg, ["vault-commit", "Capture: A"])
+    assert out["files"] == ["_meta/log.md"]
+
+    (cfg.vault_dir / "Sources").mkdir()
+    (cfg.vault_dir / "Sources/Mine.md").write_text("# Mine\n")
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "add-line", "Sources/Mine.md", "--line", "x"])
+    assert code == INVALID and "use append for the owner's notes" in out["error"]
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "add-line", "_meta/log.md"])
+    assert code == INVALID and "--line" in out["error"]

@@ -5,7 +5,8 @@ Commits are split by author:
 - "Snapshot": the vault as it was when the history started (never undone);
 - "Devices": whatever changed on the owner's devices;
 - "Hermes": the agent's writes, exactly the bytes it wrote (recorded as blobs
-  at write time), marked with an `Sb-Agent:` trailer. Only these can be undone.
+  at write time), marked with an `Sb-Agent:` trailer. Only these can be
+  undone, except vault-init's `Sb-Agent: seed` commit of _meta/.
 
 Before the agent overwrites a note, the note's current state is committed as
 Devices, so an owner's edit never ends up inside an agent commit; an edit that
@@ -36,7 +37,8 @@ AGENT_NAME, AGENT_EMAIL = "Hermes", "hermes@localhost"
 DEVICES = "Devices <devices@localhost>"
 SNAPSHOT = "Snapshot <snapshot@localhost>"
 DEVICE_MESSAGE = "Edits from devices"
-MARKER = "Sb-Agent"  # trailer on agent commits: "capture" or "undo"
+MARKER = "Sb-Agent"  # trailer on agent commits: "capture", "undo" or "seed"
+CAPTURE, UNDO, SEED = "capture", "undo", "seed"  # a seed (vault-init's _meta) is never undone
 HASH = re.compile(r"[0-9a-f]{7,40}")  # undo takes hashes only: no refs, no options
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 LOCK_TIMEOUT = 60.0
@@ -348,7 +350,9 @@ def request_scan(cfg: Config) -> None:
     cfg.scan_request.write_text(datetime.now().isoformat() + "\n")
 
 
-def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None, str | None]:
+def _commit_pending(
+    cfg: Config, message: str, mark: str = CAPTURE
+) -> tuple[str | None, str | None, str | None]:
     """Commit device edits, then the agent's journaled writes, then whatever
     devices changed after those writes. Returns (agent, devices, devices after)."""
     with locked(cfg):
@@ -362,7 +366,7 @@ def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None, 
             info = "".join(f"100644 {entries[p]}\t{p}\0" for p in paths)
             git(cfg, "update-index", "-z", "--index-info", input=info)
             if _staged(cfg):
-                git(cfg, "commit", "-q", "-m", message, "--trailer", f"{MARKER}: capture")
+                git(cfg, "commit", "-q", "-m", message, "--trailer", f"{MARKER}: {mark}")
                 agent = _head(cfg)
         after = _commit_device_edits(cfg, [])
         _inflight(cfg).unlink(missing_ok=True)
@@ -371,7 +375,7 @@ def _commit_pending(cfg: Config, message: str) -> tuple[str | None, str | None, 
         return agent, before, after
 
 
-def commit(cfg: Config, message: str) -> dict[str, Any]:
+def commit(cfg: Config, message: str, mark: str = CAPTURE) -> dict[str, Any]:
     # One line, never empty: an empty message would leave the Sb-Agent trailer
     # as the subject (not a trailer, so undo would refuse the commit forever),
     # and a multi-line one could swallow the trailer into its own paragraph.
@@ -380,7 +384,7 @@ def commit(cfg: Config, message: str) -> dict[str, Any]:
         raise ToolError(
             "empty commit message; describe the capture, e.g. 'Capture: <title>'", code=INVALID
         )
-    agent, before, after = _commit_pending(cfg, subject)
+    agent, before, after = _commit_pending(cfg, subject, mark)
     return {
         "commit": agent,
         "device_commit": before,
@@ -404,7 +408,9 @@ def undo(cfg: Config, rev: str) -> dict[str, Any]:
         marks = git(
             cfg, "log", "-1", f"--format=%(trailers:key={MARKER},valueonly)", "--end-of-options", full
         ).stdout.split()
-        if author != AGENT_EMAIL or not {"capture", "undo"} & set(marks):
+        if author == AGENT_EMAIL and SEED in marks:  # undoing it would delete _meta/
+            raise ToolError("the _meta seed cannot be undone", code=INVALID)
+        if author != AGENT_EMAIL or not {CAPTURE, UNDO} & set(marks):
             raise ToolError(
                 f"{rev} is not an agent commit; only the agent's own commits can be undone", code=INVALID
             )
@@ -428,7 +434,7 @@ def undo(cfg: Config, rev: str) -> dict[str, Any]:
         subject = git(cfg, "log", "-1", "--format=%s", "--end-of-options", full).stdout.strip()
         git(
             cfg, "commit", "-q", "-m", f'Revert "{subject}"\n\nThis reverts commit {full}.',
-            "--trailer", f"{MARKER}: undo",
+            "--trailer", f"{MARKER}: {UNDO}",
         )  # fmt: skip
         request_scan(cfg)
         return {

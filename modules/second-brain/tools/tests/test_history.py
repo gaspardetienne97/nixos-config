@@ -123,6 +123,7 @@ def test_commit_message_is_one_line(cfg):
         'Capture: "quoted" and \'single\' and `back`',
         "Sb-Agent: capture",
         "Sb-Agent: undo",
+        "Sb-Agent: seed",
         "Capture: x\nSb-Agent: none",
         "# not a comment",
         "Capture: a\\nb $HOME %s %(trailers)",
@@ -578,3 +579,17 @@ def test_interrupted_undo_that_cannot_be_cleaned_up_names_the_fix(cfg, monkeypat
     with pytest.raises(ToolError) as e:
         history.commit(cfg, "Capture")
     assert f"git --git-dir={cfg.git_dir} --work-tree={cfg.vault_dir} revert --abort" in str(e.value)
+
+
+def test_undo_refuses_the_meta_seed(cfg):
+    history.init(cfg)
+    vault.seed_meta(cfg)
+    sha = history.commit(cfg, "Seed _meta", mark=history.SEED)["commit"]
+    marks = history.git(cfg, "log", "-1", f"--format=%(trailers:key={history.MARKER},valueonly)", sha)
+    assert marks.stdout.split() == ["seed"]
+    before = log(cfg)
+    with pytest.raises(ToolError) as e:
+        history.undo(cfg, sha)
+    assert e.value.code == INVALID and str(e.value) == "the _meta seed cannot be undone"
+    assert log(cfg) == before
+    assert sorted(p.name for p in (cfg.vault_dir / "_meta").iterdir()) == ["index.md", "log.md"]
