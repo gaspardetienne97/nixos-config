@@ -2312,6 +2312,27 @@ sudo -u hermes -H "$H" cron list
 sudo -u hermes -H "$H" cron remove <id>   # once per v1 job
 ```
 
+**As run on 2026-12-07 (lessons):**
+
+- Upstream deep-merges `settings` into the existing
+  `/var/lib/hermes/.hermes/config.yaml` and keeps every other key, so v1's
+  `platforms.whatsapp`, `mcp_servers.ob1`, `fallback_providers`,
+  `model.base_url` and `timezone` stayed live under v2. Fixed by moving the
+  file to `config.yaml.v1-2026-12-07`, re-running the store's
+  `hermes-config-merge <hermes-config.yaml> config.yaml` and restarting
+  `hermes-agent`. `.env` is rewritten from scratch each activation (no leak).
+- v2 does not put `hermes` on the hermes user's PATH; use the binary from
+  `systemctl show hermes-agent -p ExecStart` with `HERMES_HOME=/var/lib/hermes/.hermes`
+  for `cron list/remove`.
+- Telegram connects about 80 s after the gateway starts.
+- A past GC had removed flake input sources still named by nix's fetcher
+  cache (`path '/nix/store/…-source/flake.nix' does not exist`): fixed with
+  `nix flake archive --refresh .`. nix-agent's build reported a store path
+  that did not exist; the switch used a `nix build` result activated with
+  `nix-env -p /nix/var/nix/profiles/system --set` + `switch-to-configuration`.
+- Step 7 was skipped: at HEAD the host config has neither v1 nor Nextcloud
+  (both are in uncommitted staged work), so the hunk cannot be committed alone.
+
 **Step 5: Verify on the server**
 
 ```bash
