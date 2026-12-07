@@ -20,6 +20,7 @@ Each `vault-*` tool prints one JSON object; on failure `{"error": ...}` and:
 | 2 | bad input | fix the arguments, retry once; if unfixable (refused file or address), tell the owner |
 | 3 | YouTube is throttling | schedule retries (last section) |
 | 4 | the note changed since you read it | `vault-read` it again, redo that one edit (undo: step 8) |
+| 130 | interrupted | tell the owner it was cut off; nothing was committed |
 
 Never change the vault any other way (no file tool or redirect on vault files, no
 git). Single-quote every argument (in double quotes, backticks and `$` would run) and
@@ -38,7 +39,8 @@ several links in one message are captured one after another, one commit each.
 ## 2. Extract
 
 For a URL, first `vault-search` it (YouTube: `vault-search -- '<video id>'`); a hit in
-`Sources/` → already captured: tell the owner and stop. Then
+`Sources/` → already captured: tell the owner and stop, unless they ask to capture it
+again (in a scheduled run, follow its prompt instead). Then
 `vault-extract '<url or attachment path>'` → `{id, kind, title, meta, raw_path, chars}`.
 Use the attachment path exactly as Hermes gave it. Run it with terminal `timeout: 600`,
 or `3600` for a YouTube video (one without captions is transcribed on the CPU). A
