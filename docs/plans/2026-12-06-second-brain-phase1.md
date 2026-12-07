@@ -2400,8 +2400,18 @@ is lost):
      wins → the agent's thought lines self-heal from the ledger, the rest is
      in git. Agent wins → the unsynced phone edit is lost (never reached the
      server, so git never saw it). Upgrade to PRO if that ever happens.
-3. **Mac** (when wanted): Nextcloud desktop client, log in, sync only the
-   `Obsidian` folder; open it as a vault in Obsidian.
+   **As done 2026-12-07:** the phone uses the **Nextcloud Sync** plugin
+   (siosig/obsidian-nextcloudsync) instead: free three-way merge for
+   Markdown and If-Match uploads, so no silent overwrite. Server URL
+   `https://cloud.gaspardetienne.com/remote.php/dav/files/gaspardetienne97/`
+   (no subfolder: the **vault name is the remote folder**, so the vault must
+   be named exactly `Obsidian`); manual sign-in with an app password (the
+   browser Login Flow did not complete through Authentik). A plain first
+   "Sync now" uploaded the device's default `.obsidian/app.json` and
+   `appearance.json` over the server's (restored from the snapshot), so a
+   new device's first sync must be **Mirror from remote**.
+3. **Mac** (when wanted): the same plugin, an empty vault named `Obsidian`,
+   first sync with **Mirror from remote**.
 4. **Syncthing on the phone:** remove the "Obsidian" folder share, then
    uninstall Syncthing.
 
