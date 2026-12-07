@@ -1,0 +1,78 @@
+# Nextcloud is how the vault reaches my devices (Remotely Save on the phone,
+# the desktop client on the Mac). The vault stays where it is and is mounted
+# into my Nextcloud account as local External Storage at /Obsidian.
+#
+# Nextcloud does not notice files written behind its back, so vault-commit
+# and vault-undo touch a request file; a path unit then runs `occ files:scan`
+# on the mount. A 15-minute timer catches anything else.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.modules.secondBrain;
+  occ = lib.getExe config.services.nextcloud.occ;
+  mountPoint = "/Obsidian";
+  scanRequest = "${config.services.hermes-agent.stateDir}/second-brain/nextcloud-scan-request";
+  findMount = ''${occ} files_external:list --output=json | jq -r '.[] | select(.mount_point == "${mountPoint}") | .mount_id' | head -n1'';
+in
+{
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = config.modules.nextcloud.enable;
+        message = "modules.secondBrain syncs the vault through Nextcloud; enable modules.nextcloud.";
+      }
+    ];
+
+    # Local external storage must be allowed explicitly since Nextcloud 22.
+    services.nextcloud.settings.files_external_allow_create_new_local = true;
+    users.users.nextcloud.extraGroups = [ "vault" ];
+
+    systemd.services.nextcloud-vault-mount = {
+      description = "Mount the Obsidian vault into Nextcloud";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "nextcloud-setup.service" ];
+      requires = [ "nextcloud-setup.service" ];
+      path = [ pkgs.jq ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "nextcloud";
+      };
+      script = ''
+        ${occ} app:enable files_external
+        id=$(${findMount})
+        if [ -z "$id" ]; then
+          ${occ} files_external:create ${mountPoint} local null::null -c datadir=${cfg.vaultDir}
+          id=$(${findMount})
+        fi
+        ${occ} files_external:applicable --add-user=${cfg.nextcloudUser} "$id"
+        ${occ} files_external:option "$id" filesystem_check_changes 1
+        ${occ} files_external:option "$id" enable_sharing false
+      '';
+    };
+
+    systemd.services.second-brain-nextcloud-scan = {
+      description = "Tell Nextcloud about vault changes made on the server";
+      after = [ "nextcloud-vault-mount.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = "nextcloud";
+      };
+      script = "${occ} files:scan --path=${lib.escapeShellArg "/${cfg.nextcloudUser}/files${mountPoint}"}";
+    };
+
+    systemd.paths.second-brain-nextcloud-scan = {
+      wantedBy = [ "multi-user.target" ];
+      pathConfig.PathChanged = scanRequest;
+    };
+
+    systemd.timers.second-brain-nextcloud-scan = {
+      wantedBy = [ "timers.target" ];
+      timerConfig.OnCalendar = "*:0/15";
+    };
+  };
+}

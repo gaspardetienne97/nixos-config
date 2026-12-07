@@ -1,0 +1,220 @@
+# Hermes on Telegram, ChatGPT Plus (openai-codex OAuth).
+# Enforcement is by construction: the unit's mounts decide what the agent can
+# write, config.yaml/.env are read-only inside the unit, and the vault-* tools
+# are the only sanctioned writers (path policy + compare-and-swap + git).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.modules.secondBrain;
+  hcfg = config.services.hermes-agent;
+  hermesHome = "${hcfg.stateDir}/.hermes";
+  stateDir = "${hcfg.stateDir}/second-brain";
+
+  tools = pkgs.callPackage ./tools/package.nix {
+    settings = {
+      SB_VAULT_DIR = cfg.vaultDir;
+      SB_STATE_DIR = stateDir;
+      # Where the gateway caches Telegram attachments (doc_<hex>_<name>), with
+      # HERMES_HOME=<stateDir>/.hermes: the only local files vault-extract reads.
+      SB_DOCUMENT_DIR = "${hermesHome}/cache/documents";
+      # Downloaded (~480 MB) on first use into <state>/whisper-models,
+      # separate from Hermes' own voice-note STT cache.
+      SB_WHISPER_MODEL = "small";
+      # CPU-only: `small`/int8 runs near real time, so cap at 45 min of
+      # caption-less audio (memory ~1 GB at the cap).
+      SB_WHISPER_MAX_SECONDS = "2700";
+    };
+  };
+in
+{
+  options.modules.secondBrain.tools = lib.mkOption {
+    type = lib.types.package;
+    readOnly = true;
+    default = tools;
+    description = "The second-brain-tools package.";
+  };
+
+  config = lib.mkIf cfg.enable {
+    services.hermes-agent = {
+      enable = true;
+      addToSystemPackages = true;
+      extraPackages = [ tools ];
+      workingDirectory = "${hcfg.stateDir}/workspace";
+      documents."AGENTS.md" = ./agent/AGENTS.md;
+
+      environment = {
+        # Hermes' own file tools may only write its state; the vault changes
+        # only through vault-write.
+        HERMES_WRITE_SAFE_ROOT = hcfg.stateDir;
+      };
+      # TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, TELEGRAM_HOME_CHANNEL.
+      environmentFiles = [ config.sops.secrets."second-brain/telegram_env".path ];
+
+      settings = {
+        # config.yaml is Nix-managed, so `hermes model` cannot persist a choice.
+        model = {
+          provider = "openai-codex";
+          default = "gpt-6-luna";
+        };
+
+        unauthorized_dm_behavior = "ignore";
+
+        approvals = {
+          mode = "manual";
+          timeout = 300;
+          cron_mode = "deny";
+          single_query_mode = "deny";
+          unattended_mode = "deny";
+          deny = [
+            "hermes send*"
+            "hermes config*"
+            "hermes auth*"
+            "hermes gateway*"
+            "sudo *"
+            "systemctl *"
+            # History is the undo mechanism; only vault-commit/vault-undo touch it.
+            "git *"
+            "*vault.git*"
+          ];
+        };
+
+        skills = {
+          write_approval = true;
+          guard_agent_created = true;
+          # A store path: read-only, so the agent cannot rewrite its skills.
+          external_dirs = [ "${./skills}" ];
+          auto_load = [ "capture" ];
+          # Built-ins that compete with capture (v1 lesson: youtube-content
+          # answered links with chat summaries) or write the vault directly.
+          disabled = [
+            "youtube-content"
+            "obsidian"
+            "llm-wiki"
+            "google-workspace"
+          ];
+        };
+
+        agent.disabled_toolsets = [
+          "browser"
+          "computer_use"
+          "image_gen"
+          "video_gen"
+          "homeassistant"
+          "spotify"
+          "kanban"
+          "connections"
+          "tts"
+        ];
+
+        # No lingering user manager (below), so cron runs as a direct child
+        # of the sandboxed gateway.
+        cron.require_restart_safe_scope = false;
+
+        stt = {
+          provider = "local";
+          local.model = "small";
+        };
+
+        auxiliary.title_generation.model_upgrade_enabled = false;
+      };
+    };
+
+    sops.secrets."second-brain/telegram_env" = {
+      mode = "0400";
+      restartUnits = [ "hermes-agent.service" ];
+    };
+
+    # The module lingers the service user for `systemd-run --user`; a
+    # lingering manager is an unsandboxed place to start processes from.
+    users.users.${hcfg.user} = {
+      linger = false;
+      extraGroups = [ "vault" ];
+    };
+
+    systemd.tmpfiles.rules = [ "d ${stateDir} 0750 ${hcfg.user} ${hcfg.group} - -" ];
+
+    # Git history + the _meta seed, before the gateway starts.
+    systemd.services.second-brain-init = {
+      description = "Create the vault's git history";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "hermes-agent.service" ];
+      after = [ "systemd-tmpfiles-setup.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = hcfg.user;
+        ExecStart = "${tools}/bin/vault-init";
+      };
+    };
+
+    systemd.services.hermes-agent.serviceConfig = {
+      ProtectHome = lib.mkForce true;
+      ReadOnlyPaths = [
+        "${hermesHome}/config.yaml"
+        "${hermesHome}/.env"
+      ];
+      PrivateDevices = true;
+      ProtectProc = "invisible";
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectControlGroups = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      LockPersonality = true;
+      CapabilityBoundingSet = "";
+      AmbientCapabilities = "";
+      SystemCallArchitectures = "native";
+      SystemCallFilter = [ "@system-service" ];
+      RestrictAddressFamilies = [
+        "AF_UNIX"
+        "AF_INET"
+        "AF_INET6"
+        "AF_NETLINK"
+      ];
+      # /vault (backups, Nextcloud data, ...) becomes an empty read-only
+      # tmpfs; only the vault is mounted back, writable, with the folders the
+      # agent must never touch mounted read-only on top.
+      # No local/LAN/tailnet services for the agent (SSRF via redirects, and
+      # its terminal tool has curl). DNS is Tailscale MagicDNS on this host
+      # (/etc/resolv.conf: 100.100.100.100 and fd7a:115c:a1e0::53), which sit
+      # inside the denied CGNAT/ULA ranges, so they are allowed explicitly.
+      # Phase 3's SearXNG on 127.0.0.1 will need its own allow entry.
+      IPAddressAllow = [
+        "100.100.100.100/32"
+        "fd7a:115c:a1e0::53/128"
+      ];
+      IPAddressDeny = [
+        "127.0.0.0/8"
+        "::1/128"
+        "10.0.0.0/8"
+        "172.16.0.0/12"
+        "192.168.0.0/16"
+        "169.254.0.0/16"
+        "100.64.0.0/10"
+        "fc00::/7"
+        "fe80::/10"
+      ];
+      TemporaryFileSystem = [ "/vault:ro" ];
+      BindPaths = [ cfg.vaultDir ];
+      BindReadOnlyPaths = map (d: "-${cfg.vaultDir}/${d}") [
+        ".obsidian"
+        "Templates"
+        "40-Archive"
+      ];
+    };
+
+    # OAuth tokens, Telegram state, sessions DB, vault history, raw texts.
+    services.restic.backups = lib.mkIf config.modules.backup.enable {
+      homelab-local = lib.mkIf config.modules.backup.enableLocalBackup { paths = [ hcfg.stateDir ]; };
+      homelab-remote = lib.mkIf config.modules.backup.enableRemoteBackup { paths = [ hcfg.stateDir ]; };
+    };
+  };
+}
