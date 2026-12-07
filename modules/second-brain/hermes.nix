@@ -13,6 +13,45 @@ let
   hcfg = config.services.hermes-agent;
   hermesHome = "${hcfg.stateDir}/.hermes";
   stateDir = "${hcfg.stateDir}/second-brain";
+  notesDir = "${hcfg.stateDir}/workspace/notes";
+
+  # Hardening shared by the gateway and second-brain-init (one list, no
+  # drift). It tightens the module's own (ProtectSystem=strict, writable
+  # stateDir/workingDirectory, ProtectHome=false); the terminal tool runs in
+  # the gateway's sandbox, so these limits bind the agent too.
+  sandbox = {
+    ProtectHome = lib.mkForce true;
+    PrivateDevices = true;
+    ProtectProc = "invisible";
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectKernelLogs = true;
+    ProtectControlGroups = true;
+    ProtectClock = true;
+    ProtectHostname = true;
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    LockPersonality = true;
+    CapabilityBoundingSet = "";
+    AmbientCapabilities = "";
+    SystemCallArchitectures = "native";
+    # @pkey: deno (yt-dlp's JS runtime for YouTube challenges) calls
+    # pkey_alloc/pkey_mprotect and dies with SIGSYS (status 31) without it.
+    SystemCallFilter = [
+      "@system-service"
+      "@pkey"
+    ];
+    # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
+    # PostgreSQL, Avahi, CUPS), which no IP filter covers; `-` tolerates the
+    # ones not running.
+    InaccessiblePaths = [
+      "-/run/tailscale"
+      "-/run/postgresql"
+      "-/run/avahi-daemon"
+      "-/run/cups"
+    ];
+  };
 
   tools = pkgs.callPackage ./tools/package.nix {
     settings = {
@@ -143,44 +182,44 @@ in
       extraGroups = [ "vault" ];
     };
 
-    systemd.tmpfiles.rules = [ "d ${stateDir} 0750 ${hcfg.user} ${hcfg.group} - -" ];
+    systemd.tmpfiles.rules = [
+      "d ${stateDir} 0750 ${hcfg.user} ${hcfg.group} - -"
+      # The capture skill writes a fresh text file here per vault-write and
+      # never reuses one; without pruning they pile up (and get backed up).
+      # The age field makes systemd-tmpfiles-clean delete files older than 7d.
+      "d ${notesDir} 0750 ${hcfg.user} ${hcfg.group} 7d"
+    ];
 
-    # Git history + the _meta seed, before the gateway starts.
+    # Git history + the _meta seed, before the gateway starts. It runs git
+    # on a git dir the agent can write (config, attributes), so it gets the
+    # agent's sandbox plus no network and a read-only system.
     systemd.services.second-brain-init = {
       description = "Create the vault's git history";
       wantedBy = [ "multi-user.target" ];
       before = [ "hermes-agent.service" ];
       after = [ "systemd-tmpfiles-setup.service" ];
-      serviceConfig = {
+      serviceConfig = sandbox // {
         Type = "oneshot";
         RemainAfterExit = true;
         User = hcfg.user;
         ExecStart = "${tools}/bin/vault-init";
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          stateDir
+          cfg.vaultDir
+        ];
+        PrivateTmp = true;
+        NoNewPrivileges = true;
       };
     };
 
-    systemd.services.hermes-agent.serviceConfig = {
-      ProtectHome = lib.mkForce true;
+    systemd.services.hermes-agent.serviceConfig = sandbox // {
       ReadOnlyPaths = [
         "${hermesHome}/config.yaml"
         "${hermesHome}/.env"
       ];
-      PrivateDevices = true;
-      ProtectProc = "invisible";
-      ProtectKernelTunables = true;
-      ProtectKernelModules = true;
-      ProtectKernelLogs = true;
-      ProtectControlGroups = true;
-      ProtectClock = true;
-      ProtectHostname = true;
-      RestrictNamespaces = true;
-      RestrictRealtime = true;
-      RestrictSUIDSGID = true;
-      LockPersonality = true;
-      CapabilityBoundingSet = "";
-      AmbientCapabilities = "";
-      SystemCallArchitectures = "native";
-      SystemCallFilter = [ "@system-service" ];
       RestrictAddressFamilies = [
         "AF_UNIX"
         "AF_INET"
@@ -199,7 +238,7 @@ in
       # to its own API, cron forwards through it): plan a narrow route then
       # rather than lifting the 127.0.0.0/8 deny.
       # The IP filter only sees sockets with addresses; Unix sockets of local
-      # services are closed separately by InaccessiblePaths below.
+      # services are closed separately (InaccessiblePaths in `sandbox`).
       IPAddressAllow = [
         "100.100.100.100/32"
         "fd7a:115c:a1e0::53/128"
@@ -214,14 +253,6 @@ in
         "100.64.0.0/10"
         "fc00::/7"
         "fe80::/10"
-      ];
-      # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
-      # PostgreSQL, Avahi, CUPS); `-` tolerates the ones not running.
-      InaccessiblePaths = [
-        "-/run/tailscale"
-        "-/run/postgresql"
-        "-/run/avahi-daemon"
-        "-/run/cups"
       ];
       TemporaryFileSystem = [ "/vault:ro" ];
       BindPaths = [ cfg.vaultDir ];
