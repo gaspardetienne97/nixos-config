@@ -2298,8 +2298,19 @@ and the scan path/timer started.
 **Step 4: Switch only after the user says yes** (see Ground rules for the
 orca 404 workaround).
 
-Then restart Nextcloud's PHP so it picks up its new `vault` group (the
-switch doesn't restart it): `sudo systemctl restart phpfpm-nextcloud`.
+The switch restarts `phpfpm-nextcloud` once (restart trigger in
+`nextcloud-vault.nix`) so PHP picks up its new `vault` group.
+
+Then remove v1's scheduled jobs: they live in Hermes' state
+(`/var/lib/hermes/.hermes/cron/jobs.json`), survive the switch, and would
+keep firing `mail-digest`, `morning-brief` and `weekly-review` for skills
+and a WhatsApp channel that no longer exist:
+
+```bash
+H=$(readlink -f /etc/profiles/per-user/hermes/bin/hermes)
+sudo -u hermes -H "$H" cron list
+sudo -u hermes -H "$H" cron remove <id>   # once per v1 job
+```
 
 **Step 5: Verify on the server**
 
@@ -2319,8 +2330,10 @@ Telegram account: no reply (allowlist).
 **Step 6: Prove the scan path works**
 
 ```bash
-sudo -u hermes vault-write thought --text-file - <<< "scan test"
-sudo -u hermes vault-commit "Thought: scan test"
+# The tools are only on hermes' own profile PATH:
+T=/etc/profiles/per-user/hermes/bin
+sudo -u hermes $T/vault-write thought --text-file - <<< "scan test"
+sudo -u hermes $T/vault-commit "Thought: scan test"
 sleep 5; journalctl -u second-brain-nextcloud-scan -n 5 --no-pager
 ```
 
@@ -2329,7 +2342,13 @@ Notes → Daily → today's note: it contains "scan test". If the scan ran but
 the file is not visible, try `occ files:scan --all` once and check whether
 the mount's path differs (`files_external:list`); fix
 `second-brain-nextcloud-scan`'s `--path` accordingly. Finally undo it:
-`sudo -u hermes vault-undo <hash from vault-commit>`.
+`sudo -u hermes $T/vault-undo <hash from vault-commit>`.
+
+Also check: `systemctl status second-brain-init` succeeded and the history
+shows "Vault before agent v2" (author Snapshot) then "Seed _meta"; the vault
+has no file the `vault` group cannot read (one such file is skipped by
+history and reported as `unreadable`); after test 3 in Task 13,
+`journalctl -u hermes-agent | grep -i sigsys` is empty.
 
 **Step 7: Commit** `systems/homelab/configuration.nix` (the knowledgeAgent →
 secondBrain hunk only) with message `feat: switch the homelab from knowledge agent v1 to second-brain v2`.
