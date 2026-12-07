@@ -2280,6 +2280,15 @@ The `ob1` database is dropped later (Task 14), after v2 has run for a week.
 Delete the old `knowledgeAgent = { ... };` block (hermes/vault/capture/ob1/
 briefs/syncthing settings) so only `enable = false` remains.
 
+Also wire the module in: in `systems/homelab/configuration.nix` `imports`,
+add `../../modules/second-brain` next to `../../modules/knowledge-agent`
+(Task 9 deferred this because that file has unrelated staged changes).
+
+Before building, check for a leftover v1 document cache: if
+`/var/lib/hermes/.hermes/document_cache` exists and is non-empty, Hermes uses
+it instead of `cache/documents` and `vault-extract` would look in the wrong
+place (`sudo ls -la /var/lib/hermes/.hermes`). Move its contents or delete it.
+
 **Step 3: Build and show the diff** (nix-agent `diff`). Show the user the
 package changes and the units that will start/stop: `hermes-agent`
 restarted; `ob1`, `ka-reconcile.timer`, `syncthing`, `hermes-cron-sync`,
@@ -2288,6 +2297,9 @@ and the scan path/timer started.
 
 **Step 4: Switch only after the user says yes** (see Ground rules for the
 orca 404 workaround).
+
+Then restart Nextcloud's PHP so it picks up its new `vault` group (the
+switch doesn't restart it): `sudo systemctl restart phpfpm-nextcloud`.
 
 **Step 5: Verify on the server**
 
