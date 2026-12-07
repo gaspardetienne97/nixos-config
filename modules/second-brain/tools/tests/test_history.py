@@ -1,5 +1,6 @@
 import json
 import multiprocessing
+import os
 import subprocess
 
 import pytest
@@ -538,6 +539,8 @@ def test_git_runs_maintenance_in_the_foreground_without_hooks(cfg):
         "gc.autoDetach=false",
         "core.hooksPath=/dev/null",
         "core.autocrlf=false",
+        "core.fsmonitor=false",
+        "core.untrackedCache=false",
     ):
         assert cmd[cmd.index(opt) - 1] == "-c"
     assert cmd[-1] == "status"
@@ -593,3 +596,28 @@ def test_undo_refuses_the_meta_seed(cfg):
     assert e.value.code == INVALID and str(e.value) == "the _meta seed cannot be undone"
     assert log(cfg) == before
     assert sorted(p.name for p in (cfg.vault_dir / "_meta").iterdir()) == ["index.md", "log.md"]
+
+
+# unreadable files
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_an_unreadable_file_does_not_block_history(cfg):
+    put(cfg, "Welcome.md", "hi\n")
+    put(cfg, "Private/sécret \"x\".md", "secret\n")
+    (cfg.vault_dir / "Private/sécret \"x\".md").chmod(0)
+    assert history.init(cfg) == {"created": True, "unreadable": ['Private/sécret "x".md']}
+    assert tracked(cfg) == ["Welcome.md"]
+    put(cfg, "Welcome.md", "edited on the phone\n")
+    vault.create(cfg, "Sources/a.md", "agent\n")
+    out = history.commit(cfg, "Capture")
+    assert out["device_commit"]
+    assert out["files"] == ["Sources/a.md"]
+    assert out["unreadable"] == ['Private/sécret "x".md']
+
+
+def test_syncthing_ignore_file_is_not_versioned(cfg):
+    (cfg.vault_dir / ".stignore").write_text("*.tmp\n")
+    (cfg.vault_dir / "Welcome.md").write_text("hi\n")
+    history.init(cfg)
+    assert tracked(cfg) == ["Welcome.md"]

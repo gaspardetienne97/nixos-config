@@ -43,9 +43,12 @@ HASH = re.compile(r"[0-9a-f]{7,40}")  # undo takes hashes only: no refs, no opti
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 LOCK_TIMEOUT = 60.0
 LOCK_POLL = 0.2
+# `git add --ignore-errors` names each file it could not read (permissions, I/O).
+UNINDEXABLE = re.compile(r"^error: unable to index file '(.*)'$", re.MULTILINE)
 EXCLUDES = [
     ".obsidian/workspace*.json",
     ".sb-tmp-*",
+    ".stignore",  # Syncthing's; not readable by the vault group
     ".stfolder/",
     ".stversions/",
     ".trash/",
@@ -78,6 +81,9 @@ def _git_cmd(cfg: Config, args: tuple[str, ...]) -> list[str]:
         "-c", "core.quotepath=false",
         "-c", "core.hooksPath=/dev/null",
         "-c", "core.autocrlf=false",
+        # The agent can write the git dir's config: no fsmonitor hook, no cache.
+        "-c", "core.fsmonitor=false",
+        "-c", "core.untrackedCache=false",
         # Auto-maintenance must finish under our lock: a detached one would
         # still hold git's lock files when _recover deletes them.
         "-c", "maintenance.autoDetach=false",
@@ -195,11 +201,11 @@ def init(cfg: Config) -> dict[str, Any]:
         git(cfg, "config", "core.worktree", str(cfg.vault_dir))
         (cfg.git_dir / "info").mkdir(exist_ok=True)
         (cfg.git_dir / "info" / "exclude").write_text("\n".join(EXCLUDES) + "\n")
-        git(cfg, "add", "-A")
+        skipped = _add_all(cfg)
         git(cfg, "commit", "-q", "--allow-empty", f"--author={SNAPSHOT}", "-m", "Vault before agent v2")
         for journal in (cfg.pending_file, _claimed(cfg), _inflight(cfg)):
             journal.unlink(missing_ok=True)
-        return {"created": True}
+        return {"created": True, **_unreadable(skipped)}
 
 
 def store_blob(cfg: Config, text: str) -> str:
@@ -259,7 +265,7 @@ def snapshot_path(cfg: Config, rel: str) -> str | None:
         if pending is not None:
             if _on_disk_blob(cfg, rel) == pending:
                 return None
-            _, _, after = _commit_pending(cfg, "Agent writes before a device edit")
+            _, _, after, _ = _commit_pending(cfg, "Agent writes before a device edit")
             return after
         tracked = bool(git(cfg, "ls-files", "-z", "--", rel).stdout)
         if not (tracked or os.path.lexists(cfg.vault_dir / rel)):
@@ -334,14 +340,29 @@ def _claim_journal(cfg: Config) -> dict[str, str]:
     return _parse_journal(cfg, inflight.read_text(encoding="utf-8", errors="replace"))
 
 
-def _commit_device_edits(cfg: Config, exclude: list[str]) -> str | None:
-    git(cfg, "add", "-A")
+def _add_all(cfg: Config) -> list[str]:
+    """`git add -A`, skipping files git cannot read: one unreadable file (say a
+    0600 file a sync tool owns) must not block every commit. Returns them."""
+    res = git(cfg, "add", "-A", "--ignore-errors", check=False)
+    skipped = UNINDEXABLE.findall(res.stderr)
+    if res.returncode != 0 and not skipped:
+        raise ToolError(f"git add failed: {res.stderr.strip()[-500:]}")
+    return skipped
+
+
+def _unreadable(paths: list[str]) -> dict[str, list[str]]:
+    return {"unreadable": sorted(set(paths))} if paths else {}
+
+
+def _commit_device_edits(cfg: Config, exclude: list[str]) -> tuple[str | None, list[str]]:
+    """Commit device edits except `exclude`; also returns the unreadable files."""
+    skipped = _add_all(cfg)
     if exclude:
         git(
             cfg, "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul",
             input="".join(f"{p}\0" for p in exclude),
         )  # fmt: skip
-    return _commit_devices(cfg)
+    return _commit_devices(cfg), skipped
 
 
 def request_scan(cfg: Config) -> None:
@@ -352,14 +373,16 @@ def request_scan(cfg: Config) -> None:
 
 def _commit_pending(
     cfg: Config, message: str, mark: str = CAPTURE
-) -> tuple[str | None, str | None, str | None]:
+) -> tuple[str | None, str | None, str | None, list[str]]:
     """Commit device edits, then the agent's journaled writes, then whatever
-    devices changed after those writes. Returns (agent, devices, devices after)."""
+    devices changed after those writes.
+
+    Returns (agent, devices, devices after, files git could not read)."""
     with locked(cfg):
         init(cfg)
         entries = _claim_journal(cfg)
         paths = sorted(entries)
-        before = _commit_device_edits(cfg, paths)
+        before, skipped = _commit_device_edits(cfg, paths)
         agent = None
         if paths:
             # Stage the agent's bytes, not the disk: the owner may have edited since.
@@ -368,11 +391,11 @@ def _commit_pending(
             if _staged(cfg):
                 git(cfg, "commit", "-q", "-m", message, "--trailer", f"{MARKER}: {mark}")
                 agent = _head(cfg)
-        after = _commit_device_edits(cfg, [])
+        after, skipped_after = _commit_device_edits(cfg, [])
         _inflight(cfg).unlink(missing_ok=True)
         if agent or before or after:
             request_scan(cfg)
-        return agent, before, after
+        return agent, before, after, skipped + skipped_after
 
 
 def commit(cfg: Config, message: str, mark: str = CAPTURE) -> dict[str, Any]:
@@ -384,12 +407,13 @@ def commit(cfg: Config, message: str, mark: str = CAPTURE) -> dict[str, Any]:
         raise ToolError(
             "empty commit message; describe the capture, e.g. 'Capture: <title>'", code=INVALID
         )
-    agent, before, after = _commit_pending(cfg, subject, mark)
+    agent, before, after, skipped = _commit_pending(cfg, subject, mark)
     return {
         "commit": agent,
         "device_commit": before,
         "device_commit_after": after,
         "files": _files(cfg, agent) if agent else [],
+        **_unreadable(skipped),
     }
 
 
@@ -415,8 +439,13 @@ def undo(cfg: Config, rev: str) -> dict[str, Any]:
                 f"{rev} is not an agent commit; only the agent's own commits can be undone", code=INVALID
             )
         # Uncommitted agent writes would otherwise end up in a Devices commit.
-        pending, before, after = _commit_pending(cfg, "Agent writes before undo")
-        extra = {"pending_commit": pending, "device_commit": before, "device_commit_after": after}
+        pending, before, after, skipped = _commit_pending(cfg, "Agent writes before undo")
+        extra = {
+            "pending_commit": pending,
+            "device_commit": before,
+            "device_commit_after": after,
+            **_unreadable(skipped),
+        }
         res = git(cfg, "revert", "--no-commit", "--end-of-options", full, check=False)
         if res.returncode != 0:
             conflicted = (cfg.git_dir / "REVERT_HEAD").exists() or bool(git(cfg, "ls-files", "-u").stdout)
