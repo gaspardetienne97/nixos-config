@@ -91,7 +91,19 @@
       grimmory.settingsSync.enable = true;
       navidrome.enable = true;
       immich.enable = true;
-      website.enable = true;
+      website = {
+        enable = true;
+        # Follow GitHub main, so CMS saves go live without a system rebuild.
+        # Rollback steps are on the option in personal-website.nix.
+        autoUpdate.enable = true;
+        # The CMS at /admin. Off until personal-website/cms_github_token is in
+        # sops (handoff/homelab-cms.md in the website repo). ownerEmails are
+        # the Authentik emails allowed into /admin; empty keeps /admin off.
+        cms = {
+          enable = false;
+          ownerEmails = [ ];
+        };
+      };
       # qbittorrent.enable = true;
     };
 
