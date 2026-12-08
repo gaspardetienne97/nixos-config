@@ -260,6 +260,7 @@ def extract_video(url: str, cfg: Config) -> dict[str, Any]:
         "meta": {
             "type": "video",
             "source_url": url,
+            "video_id": vid,  # for timestamp links: https://youtu.be/<video_id>?t=<seconds>
             "channel": info.get("channel") or info.get("uploader"),
             "published": info.get("upload_date"),
             "duration_seconds": info.get("duration"),

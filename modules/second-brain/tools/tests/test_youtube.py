@@ -385,6 +385,7 @@ def test_prefers_the_transcript_api(monkeypatch, cfg):
     assert got["meta"]["caption_language"] == "fr"
     assert got["text"] == "## Intro\n\n[00:00] so so from the api"  # not rolling: nothing dropped
     assert got["meta"]["chapters"] == [{"start": 0.0, "title": "Intro"}]
+    assert got["meta"]["video_id"] == VID
 
 
 def test_meta_chapters_match_the_headings(monkeypatch, cfg):

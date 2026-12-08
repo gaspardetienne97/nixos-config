@@ -146,9 +146,11 @@ def _check_hash(cfg: Config, rel: str, expected: str) -> str | None:
 
 @_locked
 def write(
-    cfg: Config, rel: str, text: str, exclusive: bool = False, expected: str | None = None
+    cfg: Config, rel: str, text: str | bytes, exclusive: bool = False, expected: str | None = None
 ) -> dict[str, Any]:
     """Atomic write (temp file + rename in the same directory), then journal.
+
+    `text` is a note (written as UTF-8) or the bytes of an attachment.
 
     With `exclusive`, the temp file is published with link(2), which fails if
     the path exists, so a note that appeared since the caller checked is never
@@ -161,14 +163,15 @@ def write(
     publishing: the snapshot and blob steps run several git processes, and a
     device may write the note meanwhile.
     """
+    data = text if isinstance(text, bytes) else text.encode("utf-8")
     history.snapshot_path(cfg, rel)
-    post = history.store_blob(cfg, text)
+    post = history.store_blob(cfg, data)
     path = cfg.vault_dir / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".sb-tmp-", suffix=".md", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".sb-tmp-", suffix=path.suffix, dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         os.chmod(tmp, 0o660)
         if expected is not None:
             _check_hash(cfg, rel, expected)
@@ -185,7 +188,7 @@ def write(
         Path(tmp).unlink(missing_ok=True)  # gone after replace; the extra name after link
     with cfg.pending_file.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"path": rel, "post": post}) + "\n")  # ASCII: one line per entry
-    return {"path": rel, "hash": digest(text)}
+    return {"path": rel, "hash": hashlib.sha256(data).hexdigest()[:16]}  # = digest(text) for notes
 
 
 @_locked

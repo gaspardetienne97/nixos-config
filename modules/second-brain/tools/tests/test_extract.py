@@ -284,6 +284,20 @@ def test_article_identity_is_the_fetched_url_not_the_canonical_claim(monkeypatch
     assert got["meta"]["requested_url"] == "https://ex.com/r"
 
 
+@pytest.mark.parametrize(
+    ("head", "image"),
+    [
+        ('<meta property="og:image" content="/img/lead.jpg">', "https://ex.com/img/lead.jpg"),
+        ('<meta property="og:image" content="https://cdn.example/a.png">', "https://cdn.example/a.png"),
+        ('<meta property="og:image" content="javascript:alert(1)">', None),
+        ("", None),
+    ],
+)
+def test_article_lead_image_is_absolute_http(monkeypatch, head, image):
+    _serve(monkeypatch, _page(head), "text/html", final_url="https://ex.com/real")
+    assert article.extract_article("https://ex.com/real")["meta"]["image"] == image
+
+
 def test_article_canonical_url_omitted_when_it_matches(monkeypatch):
     head = '<link rel="canonical" href="https://ex.com/real">'
     _serve(monkeypatch, _page(head), "text/html", final_url="https://ex.com/real")

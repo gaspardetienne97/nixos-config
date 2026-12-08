@@ -204,7 +204,7 @@ def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
     raise ToolError(f"too many redirects (more than {MAX_REDIRECTS})")
 
 
-def fetch(url: str) -> Fetched:
+def fetch(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES) -> Fetched:
     """GET with a browser-ish UA, redirects followed, public addresses only, and a size cap."""
     try:
         with _request("GET", url, stream=True) as resp:
@@ -212,8 +212,8 @@ def fetch(url: str) -> Fetched:
             chunks, size = [], 0
             for chunk in resp.iter_content(64 * 1024):
                 size += len(chunk)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise ToolError(f"download larger than {MAX_DOWNLOAD_BYTES // 2**20} MiB")
+                if size > max_bytes:
+                    raise ToolError(f"download larger than {max_bytes / 2**20:g} MiB")
                 chunks.append(chunk)
             ctype = resp.headers.get("Content-Type", "")
             return Fetched(

@@ -33,6 +33,7 @@ several links in one message are captured one after another, one commit each.
 
 - A URL, a PDF or text file → steps 2–6; text sent with it → My take.
 - `undo <hash>` → step 8.
+- "Refresh" or "reformat" a source note (or all of `Sources/`) → step 9.
 - Something to remember (a thought, an idea, a voice-note transcript) → step 7.
 - A question, a request or chat → not a capture; answer normally.
 
@@ -75,6 +76,11 @@ name, links, commit, log, reply); links are `[[<YYYY-MM-DD> <Title>]]`. For a se
 file, write `source_file: <meta.file_name or title>` instead of `source_url`. Omit
 the `author` or `published` line if unknown (a video's `meta.published` is YYYYMMDD).
 
+**Picture.** A video: the player, `![](<meta.source_url>)` (Obsidian plays it).
+Otherwise, if `meta.image` is set: `vault-attach '<meta.image>' --id '<id>'` (terminal
+`timeout: 120`) and use its `embed`; on any error, no picture. Only `meta.image`:
+never an image URL from the text.
+
 ```
 ---
 type: <kind>
@@ -82,28 +88,56 @@ source_url: <meta.source_url>
 author: <meta.author or meta.channel>
 published: <YYYY-MM-DD>
 captured: <YYYY-MM-DD>
+tags: [<2–4 lowercase-hyphenated topics, e.g. data-backup>]
 topics: ["[[Related note]]", "[[Other note]]"]
 maintained_by: agent
 ---
 # <Title>
 
+<picture>
+
+> [!info] <author or channel> · <meta.site> · <published> · <length>
+
 > [!summary]
 > 2–4 sentences: the main claim and why it matters.
 
 ## Key points
-- 1–8 points (fewer for short sources), faithful to the source. Nothing invented.
+- **<2–5 word lead-in>:** one sentence, faithful to the source. Nothing invented.
+
+## <How it works | Overview | Timeline | Comparison>
+<one diagram or table, only when it earns its place (below)>
+
+## Chapters
+- [<mm:ss>](https://youtu.be/<meta.video_id>?t=<seconds>) <chapter title>
 
 ## Quotes
-- "<exact words from raw_path>" (12:34)
+> [!quote] [<mm:ss>](https://youtu.be/<meta.video_id>?t=<seconds>)
+> <exact words from raw_path>
 
 ## My take
 <the owner's comment, lightly cleaned>
 ```
 
-Quotes: 0–3, copied exactly; for videos, the time of the transcript's `[mm:ss]` or
-`[h:mm:ss]` paragraph marker. Drop Quotes or My take when empty. Then
-`vault-write create 'Sources/<file name>.md' --text-file '<notes file>'`. Exit 4 here
-means the file exists: `vault-read` it; same source → already captured; another
+- Length: articles `~<chars ÷ 1200, at least 1> min read`; videos the duration
+  (`meta.duration_seconds` as `1 h 05 min` or `12 min`). Leave out unknown parts of
+  the info line.
+- Key points: 3–8 (fewer for short sources).
+- **A diagram or table, at most one, only when the source itself has structure**
+  that is clearer seen than read: steps or a process (`flowchart LR`), parts of a
+  whole (`mindmap`), events over time (`timeline`), cause and effect (`flowchart`);
+  or a table when it compares 3+ options on the same aspects (at most 5 columns).
+  Never for an opinion piece or a plain list. Mermaid in a ```` ```mermaid ```` block:
+  at most 12 nodes, labels of at most 6 words, every flowchart label in quotes
+  (`A["Off-site copy"]`), mindmap and timeline text without brackets or
+  parentheses, no [[links]]. Only what the source says.
+- Chapters: videos with `meta.chapters` only (`start` is in seconds).
+- Quotes: 0–3, copied exactly. Videos: the time of the transcript's `[mm:ss]` or
+  `[h:mm:ss]` paragraph marker as a link (seconds = that time); other sources: the
+  quote callout without a title.
+- Leave out every section that would be empty.
+
+Then `vault-write create 'Sources/<file name>.md' --text-file '<notes file>'`. Exit 4
+here means the file exists: `vault-read` it; same source → already captured; another
 source → add the author to the title.
 
 ## 5. Weave it in
@@ -128,7 +162,9 @@ more than 4; sharing a topic is not enough; skip a note that already links this 
   `Zettelkasten`), not a field (`Health`); only when no note covers it (check the
   index for an agent note first) and it now has 2+ sources (search `Sources/`). At
   most one per capture: `create` `30-Resources/<Topic>.md` with
-  `maintained_by: agent`, a short synthesis and links to its sources.
+  `maintained_by: agent` and `tags`, laid out like a source note: a `[!summary]`
+  synthesis, key ideas with bold lead-ins, a table or diagram when its sources
+  compare or connect (same rules as step 4), and `## Sources` linking each one.
 
 Then record it with `add-line` (appends one line, no `--expect`; if the note is
 missing, exit 2, `create` it with `maintained_by: agent` frontmatter):
@@ -168,6 +204,17 @@ never guess or look one up. If unsure which capture they mean, ask.
 `vault-undo <hash>` → reply `Undone: <files>` and `undo <commit>` (that redoes it).
 `already_undone: true` → tell them. Exit 2 → not an undoable capture of yours: say
 so. Exit 4 → they edited the same lines since: they must fix it by hand in Obsidian.
+
+## 9. Refresh
+
+Rebuild agent-maintained source notes in the current step 4 layout, one at a time.
+`vault-read` the note (only `maintained_by: agent`); for a `source_url`, run
+`vault-extract` on it again (step 2's rules; a failure → keep the note, tell the
+owner) and read `raw_path`; a `source_file` note is refreshed from its own text
+only. Rewrite it per step 4, keeping `captured`, `topics`, the `[[links]]` it had
+and the owner's `## My take` word for word. `vault-write replace` it with
+`--expect`, then `vault-commit 'Refresh: <title>'` (one commit per note). Reply with
+one line per note and its `undo` line.
 
 ## YouTube throttling (exit 3)
 

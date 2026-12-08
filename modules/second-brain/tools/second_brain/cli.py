@@ -177,6 +177,24 @@ def write_main() -> None:
     run_cli(run)
 
 
+def attach_main() -> None:
+    p = _Parser(
+        prog="vault-attach",
+        description="Save a source's image (meta.image from vault-extract) into Sources/attachments/. "
+        "Prints the ![[...]] embed to put in the source note.",
+    )
+    p.add_argument("url", help="the image URL from vault-extract's meta.image")
+    p.add_argument("--id", required=True, help="the id that vault-extract printed for this source")
+    a = p.parse_args()
+
+    def run() -> dict[str, Any]:
+        from . import attach
+
+        return attach.attach(config(), a.url, a.id)
+
+    run_cli(run)
+
+
 def commit_main() -> None:
     p = _Parser(prog="vault-commit", description="Commit this capture's writes.")
     p.add_argument("message", help="one line describing the capture, e.g. 'Capture: <title>'")

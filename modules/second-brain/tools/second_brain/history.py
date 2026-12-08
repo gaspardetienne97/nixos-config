@@ -93,14 +93,16 @@ def _git_cmd(cfg: Config, args: tuple[str, ...]) -> list[str]:
 
 
 def git(
-    cfg: Config, *args: str, check: bool = True, input: str | None = None
+    cfg: Config, *args: str, check: bool = True, input: str | bytes | None = None
 ) -> subprocess.CompletedProcess[str]:
     # cwd = the vault root, so pathspecs and output paths are vault-relative.
     # Bytes, decoded by hand: text mode would turn "\r\n" (and a lone "\r") into "\n".
+    if isinstance(input, str):
+        input = input.encode("utf-8", "surrogateescape")
     raw = subprocess.run(
         _git_cmd(cfg, args),
         capture_output=True,
-        input=None if input is None else input.encode("utf-8", "surrogateescape"),
+        input=input,
         cwd=cfg.vault_dir,
         env=_git_env(),
     )
@@ -208,9 +210,9 @@ def init(cfg: Config) -> dict[str, Any]:
         return {"created": True, **_unreadable(skipped)}
 
 
-def store_blob(cfg: Config, text: str) -> str:
-    """Store `text` (UTF-8, as vault.write writes it) as a blob; return its id."""
-    return git(cfg, "hash-object", "-w", "--stdin", input=text).stdout.strip()
+def store_blob(cfg: Config, data: str | bytes) -> str:
+    """Store `data` (text as UTF-8, as vault.write writes it) as a blob; return its id."""
+    return git(cfg, "hash-object", "-w", "--stdin", input=data).stdout.strip()
 
 
 def _staged(cfg: Config) -> bool:
