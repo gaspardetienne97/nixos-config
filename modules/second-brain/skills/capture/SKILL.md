@@ -211,7 +211,8 @@ Rebuild agent-maintained source notes in the current step 4 layout, one at a tim
 `vault-read` the note (only `maintained_by: agent`); for a `source_url`, run
 `vault-extract` on it again (step 2's rules; a failure → keep the note, tell the
 owner) and read `raw_path`; a `source_file` note is refreshed from its own text
-only. Rewrite it per step 4, keeping `captured`, `topics`, the `[[links]]` it had
+only. Rewrite all of it per step 4, frontmatter and headings included (add `tags`
+if missing, `## Key points`), keeping `captured`, `topics`, the `[[links]]` it had
 and the owner's `## My take` word for word. `vault-write replace` it with
 `--expect`, then `vault-commit 'Refresh: <title>'` (one commit per note). Reply with
 one line per note and its `undo` line.
