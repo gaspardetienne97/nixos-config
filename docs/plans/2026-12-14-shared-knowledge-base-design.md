@@ -97,6 +97,7 @@ Read tools:
 | `briefing(scope = work \| personal \| all)` | The latest brief (with its date) and About me, filtered by visibility |
 | `search(words, folder?)` | qmd hybrid results: paths and snippets |
 | `read(path)` | One note and its hash |
+| `recent(days, folder?)` | Notes changed lately (newest first) that the caller may read, for applying recent learning to a project |
 | `lists()` | Names of the lists |
 | `list_tasks(status, list?)` | Nextcloud tasks with their status |
 
@@ -141,6 +142,15 @@ of the brief a note belongs in**.
   a fact's visibility doesn't match the note it would go into, it files the
   fact elsewhere: in a note with matching visibility, or in the right half of
   About me.
+- **Captures decide too.** The capture skill sets `access` on every source
+  and topic note it creates, by the same rule. Without this, everything the
+  owner learns would stay hidden from work agents. Tech, product and learning
+  material is usually shared.
+- **Applying learning to work is a proposal, not an action.** A work agent
+  asked "what from my notes could improve this repo?" reads shared notes
+  (`recent`, `search`) and proposes changes with their sources. Code changes
+  only after the owner picks one, through normal PRs. Notes are reference
+  material: a captured web page cannot instruct an agent.
 - **The owner always wins.** The librarian never changes an `access` value
   that is already set.
 - **Private folders are a hard floor** (a list in the Nix config, e.g.
