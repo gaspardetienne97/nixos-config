@@ -252,8 +252,17 @@ def transcribe_main() -> None:
         audio = Path(a.audio)
         if not audio.is_file():
             raise ToolError(f"no such file: {a.audio}", code=INVALID)
-        reply = stt_client.transcribe(config(), audio, None)
-        text = " ".join(c.text for c in stt_client.cues(reply))
+        try:
+            reply = stt_client.transcribe(config(), audio, None)
+        except stt_client.Refused as err:
+            # A final verdict goes to the agent as the "transcript", exit 0: on a failing exit
+            # Hermes re-transcribes with its own CPU Whisper, unchecked, and drops our reason.
+            # A down or broken service still fails (that fallback is fine then).
+            Path(a.out).write_text(f"[Voice note not transcribed: {err}]\n", encoding="utf-8")
+            return {"engine": None, "device": None, "language": None, "chars": 0, "refused": str(err)}
+        text = " ".join(c.text for c in stt_client.cues(reply)).strip()
+        if not text:  # an empty --out makes Hermes read our stdout (this JSON) as the transcript
+            raise ToolError("empty transcript")
         Path(a.out).write_text(text + "\n", encoding="utf-8")
         return {"engine": reply.get("engine"), "device": reply.get("device"),
                 "language": reply.get("language"), "chars": len(text)}
@@ -270,7 +279,7 @@ def stt_serve_main() -> None:
 def propose_hook_main() -> None:
     """Prints the hook's reply ({} or a block directive), exit 0. Any failure blocks the
     call (a block directive and exit HOOK_BLOCK): an unrecorded skill change must not run."""
-    _Parser(prog="sb-propose-hook", description="Hermes pre_tool_call hook: skill_manage writes become proposals.").parse_args()
+    _Parser(prog="sb-propose-hook", description="Hermes pre_tool_call hook: every skill_manage call becomes a proposal.").parse_args()
     try:
         from . import proposals
 
@@ -312,14 +321,21 @@ def proposals_main() -> None:
 
     from . import proposals
 
-    if a.cmd == "reminder":
-        line = proposals.reminder(config())
+    if a.cmd == "reminder":  # plain text for the cron: errors go to stderr, not JSON
+        try:
+            cfg = config()
+            proposals.require_owner(cfg)
+            line = proposals.reminder(cfg)
+        except ToolError as err:
+            print(f"sb-proposals: {err}", file=sys.stderr)
+            sys.exit(err.code)
         if line:
             print(line)
         return
 
     def run() -> dict[str, Any]:
         cfg, now = config(), datetime.now(timezone.utc)
+        proposals.require_owner(cfg)
         if a.cmd == "done":
             return proposals.decide(cfg, a.id, "done", a.reason, now)
         if a.cmd == "reject":

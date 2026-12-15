@@ -75,9 +75,12 @@ class Config:
 def _int_env(name: str, default: str) -> int:
     raw = os.environ.get(name, default)
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
-        raise ToolError(f"{name} must be an integer, got {raw!r}") from None
+        value = 0
+    if value < 1:  # a 0 s cap or timeout would refuse everything or never wait
+        raise ToolError(f"{name} must be a positive integer, got {raw!r}")
+    return value
 
 
 def config() -> Config:

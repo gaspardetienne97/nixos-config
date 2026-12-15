@@ -12,6 +12,11 @@ from .captions import Cue
 from .common import Config, ToolError
 
 
+class Refused(ToolError):
+    """The service's final verdict on this audio (no usable speech, too long): another
+    engine would not do better, unlike when the service itself is down or broken."""
+
+
 def _read_reply(sock: socket.socket) -> bytes:
     data = b""
     while True:
@@ -72,9 +77,9 @@ def transcribe(cfg: Config, audio: Path, language: str | None) -> dict[str, Any]
     if not reply.get("ok"):
         error, detail = reply.get("error"), reply.get("detail") or ""
         if error == "unusable":
-            raise ToolError(f"unusable transcript ({detail}); nothing to save")
+            raise Refused(f"unusable transcript ({detail}); nothing to save")
         if error == "too_long":
-            raise ToolError(detail)
+            raise Refused(detail)
         raise ToolError(f"transcription failed: {error}: {detail}")
     return reply
 

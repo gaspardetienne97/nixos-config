@@ -1,7 +1,8 @@
 """Hermes' skill self-edits become proposals for the owner instead of changes.
 
 Hermes runs `sb-propose-hook` before every skill_manage call (a pre_tool_call
-shell hook, fail_closed). Reads pass; writes are appended to proposals.jsonl and
+shell hook, fail_closed). skill_manage only changes skills (reading is skill_view /
+skills_list), so every call, whatever its shape, is appended to proposals.jsonl and
 blocked. `sb-proposals` lists what is pending (identical repeats merged) and
 records decisions in proposals-decisions.jsonl. Both files are append-only.
 """
@@ -10,14 +11,16 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
+import pwd
+import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from .common import INVALID, Config, ToolError
 
-WRITE_ACTIONS = frozenset({"create", "edit", "patch", "delete", "write_file", "remove_file"})
 DECISIONS = ("done", "rejected")
 
 
@@ -33,47 +36,103 @@ def _locked(cfg: Config) -> Iterator[None]:
         yield
 
 
+def require_owner(cfg: Config) -> None:
+    """Files created by another user (root via plain sudo) would break the hook, which runs as Hermes."""
+    try:
+        owner = cfg.state_dir.stat().st_uid
+    except FileNotFoundError:
+        return
+    if os.geteuid() != owner:
+        try:
+            name = pwd.getpwuid(owner).pw_name
+        except KeyError:
+            name = str(owner)
+        raise ToolError(f"run as the state directory's owner: sudo -u {name} sb-proposals ...", code=INVALID)
+
+
 def _read(path: Path) -> list[dict[str, Any]]:
+    """The file's records; a line that is not one (a write torn by a crash or a full disk) is
+    skipped with a note, so one bad line cannot block every skill call or the review."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    records = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            record = None
+        if isinstance(record, dict):
+            records.append(record)
+        else:
+            print(f"{path.name} line {n} is not a JSON object; skipped", file=sys.stderr)
+    return records
 
 
 def _append(path: Path, obj: dict[str, Any]) -> None:
-    with path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n")
+    line = json.dumps(obj, ensure_ascii=False, sort_keys=True) + "\n"
+    with path.open("ab+") as f:
+        # After a torn last line, start a new one: gluing onto it would lose this record too.
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = "\n" + line
+        f.write(line.encode("utf-8"))
 
 
 def _key(p: dict[str, Any]) -> str:
     return json.dumps([p.get("skill"), p.get("action"), p.get("args")], sort_keys=True, ensure_ascii=False)
 
 
+def _joined(values: Iterable[Any]) -> str | None:
+    """Distinct non-empty values in order, joined with ", " (None if there are none)."""
+    return ", ".join(dict.fromkeys(str(v) for v in values if v not in (None, ""))) or None
+
+
+def _field(args: dict[str, Any], field: str) -> str | None:
+    """`field` of the call's operations (Hermes' shape), else of the legacy flat call."""
+    ops = args.get("operations")
+    # Arg repair can leave an op as a string: it names nothing (it is still in args).
+    ops = [op for op in ops if isinstance(op, dict)] if isinstance(ops, list) else []
+    return _joined(op.get(field) for op in ops) or _joined([args.get(field)])
+
+
+def _next_id(proposals: list[dict[str, Any]]) -> int:
+    # Not len + 1: a skipped or hand-deleted line would make ids collide.
+    return max((p["id"] for p in proposals if isinstance(p.get("id"), int)), default=0) + 1
+
+
 def hook(cfg: Config, event: dict[str, Any], now: datetime) -> dict[str, Any]:
     """A Hermes pre_tool_call payload -> the hook's reply ({} lets the call run)."""
     if event.get("tool_name") != "skill_manage":
         return {}
+    # Every skill_manage call changes skills; an unknown shape is recorded too, never let through.
     args = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
-    action = str(args.get("action") or "")
-    if action not in WRITE_ACTIONS:
-        return {}
     entry = {
         "time": now.isoformat(timespec="seconds"),
         "session": event.get("session_id"),
-        "skill": args.get("name"),
-        "action": action,
-        "args": {k: v for k, v in args.items() if k not in ("action", "name")},
+        "skill": _field(args, "name"),
+        "action": _field(args, "action") or "unknown",
+        "args": args,
     }
-    proposals_file, _ = _files(cfg)
+    proposals_file, decisions_file = _files(cfg)
     with _locked(cfg):
-        pid = len(_read(proposals_file)) + 1
+        proposals = _read(proposals_file)
+        pid = _next_id(proposals)
         _append(proposals_file, {"id": pid, **entry})
-    return {
-        "action": "block",
-        "message": (
-            f"Recorded as proposal #{pid} for the owner's review. It is not applied; "
-            "do not retry it or change the skill another way."
-        ),
-    }
+        same = [p["id"] for p in proposals if _key(p) == _key(entry)]
+        decision = next((d for d in _read(decisions_file) if set(d.get("ids") or ()) & set(same)), None)
+    if decision is None:
+        message = (f"Recorded as proposal #{pid} for the owner's review. It is not applied; "
+                   "do not retry it or change the skill another way.")
+    else:
+        # The owner already answered this exact change; say so, or the agent keeps proposing it.
+        verdict = "applied" if decision.get("decision") == "done" else "rejected"
+        reason = f": {decision['reason']}" if decision.get("reason") else ""
+        message = (f"Recorded as proposal #{pid}; identical to #{same[0]}, already {verdict}{reason}. "
+                   "Not applied; do not retry.")
+    return {"action": "block", "message": message}
 
 
 def _groups(cfg: Config) -> list[dict[str, Any]]:
@@ -89,12 +148,13 @@ def _groups(cfg: Config) -> list[dict[str, Any]]:
 
 
 def _decided(cfg: Config) -> set[int]:
-    return {i for d in _read(_files(cfg)[1]) for i in d["ids"]}
+    return {i for d in _read(_files(cfg)[1]) for i in d.get("ids") or ()}
 
 
 def pending(cfg: Config) -> list[dict[str, Any]]:
-    decided = _decided(cfg)
-    return [g for g in _groups(cfg) if g["id"] not in decided]
+    with _locked(cfg):  # not half of a hook's or a decision's write
+        decided = _decided(cfg)
+        return [g for g in _groups(cfg) if g["id"] not in decided]
 
 
 def decide(cfg: Config, pid: int, decision: str, reason: str | None, now: datetime) -> dict[str, Any]:

@@ -1,5 +1,7 @@
 import io
 import json
+import os
+import pwd
 import sys
 import tomllib
 from pathlib import Path
@@ -127,7 +129,7 @@ def test_bad_config_is_a_json_error(monkeypatch, capsys, cfg, tmp_path):
         ["vault-init"],
     ):
         code, out = run(monkeypatch, capsys, cfg, argv)
-        assert (code, out) == (1, {"error": "SB_WHISPER_MAX_SECONDS must be an integer, got 'abc'"}), argv
+        assert (code, out) == (1, {"error": "SB_WHISPER_MAX_SECONDS must be a positive integer, got 'abc'"}), argv
     assert not cfg.state_dir.exists()  # nothing ran
 
 
@@ -317,12 +319,36 @@ def test_transcribe_writes_the_text(monkeypatch, capsys, cfg, tmp_path):
     assert out_file.read_text() == "hello world\n"
 
 
-def test_transcribe_failure_writes_nothing(monkeypatch, capsys, cfg, tmp_path):
+@pytest.mark.parametrize("reason", ["unusable transcript (no speech); nothing to save",
+                                    "audio is over the 45-min cap"])
+def test_transcribe_refusal_is_a_note_for_the_agent(monkeypatch, capsys, cfg, tmp_path, reason):
+    # Exit 0 with the note as the transcript: a failing exit would make Hermes re-transcribe
+    # with its own local Whisper, unchecked, and the owner would never see why.
     audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
     audio.write_bytes(b"OGG")
-    _fake_stt(monkeypatch, error=ToolError("unusable transcript (no speech); nothing to save"))
+    _fake_stt(monkeypatch, error=stt_client.Refused(reason))
     code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
-    assert code == 1 and "unusable transcript" in out["error"] and not out_file.exists()
+    assert code == 0 and out["refused"] == reason and out["chars"] == 0
+    assert out_file.read_text() == f"[Voice note not transcribed: {reason}]\n"
+
+
+@pytest.mark.parametrize("error", [ToolError("transcription service unavailable (No such file or directory)"),
+                                   ToolError("transcription failed: internal: RuntimeError: x")])
+def test_transcribe_failure_writes_nothing(monkeypatch, capsys, cfg, tmp_path, error):
+    audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
+    audio.write_bytes(b"OGG")
+    _fake_stt(monkeypatch, error=error)
+    code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
+    assert code == 1 and out["error"] == str(error) and "refused" not in out and not out_file.exists()
+
+
+def test_transcribe_empty_text_is_an_error(monkeypatch, capsys, cfg, tmp_path):
+    # An empty --out makes Hermes read stdout (this JSON) as the transcript.
+    audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
+    audio.write_bytes(b"OGG")
+    _fake_stt(monkeypatch, {"ok": True, "engine": "e", "device": "cpu", "language": "en", "cues": []})
+    code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
+    assert (code, out) == (1, {"error": "empty transcript"}) and not out_file.exists()
 
 
 def test_transcribe_missing_file(monkeypatch, capsys, cfg, tmp_path):
@@ -389,3 +415,26 @@ def test_proposals_reminder_is_plain_text(monkeypatch, capsys, cfg):
     monkeypatch.setattr(sys, "argv", ["sb-proposals", "reminder"])
     cli.proposals_main()
     assert capsys.readouterr().out == "1 Hermes skill proposal is waiting for review (sb-proposals).\n"
+
+
+def test_proposals_refuses_another_user(monkeypatch, capsys, cfg):
+    # Files root creates (plain sudo) would be unwritable for the hook, which runs as Hermes.
+    cfg.state_dir.mkdir()
+    owner = pwd.getpwuid(cfg.state_dir.stat().st_uid).pw_name
+    monkeypatch.setattr(os, "geteuid", lambda: cfg.state_dir.stat().st_uid + 1)
+    for argv in (["sb-proposals"], ["sb-proposals", "done", "1"], ["sb-proposals", "reject", "1", "no"]):
+        code, out = run(monkeypatch, capsys, cfg, argv)
+        assert (code, out) == (INVALID, {"error": f"run as the state directory's owner: sudo -u {owner} sb-proposals ..."}), argv
+    monkeypatch.setattr(sys, "argv", ["sb-proposals", "reminder"])
+    with pytest.raises(SystemExit) as e:
+        cli.proposals_main()
+    captured = capsys.readouterr()
+    assert e.value.code == INVALID and captured.out == ""
+    assert captured.err == f"sb-proposals: run as the state directory's owner: sudo -u {owner} sb-proposals ...\n"
+    assert list(cfg.state_dir.iterdir()) == []  # nothing created
+
+
+def test_proposals_without_a_state_dir_skips_the_owner_check(monkeypatch, capsys, cfg):
+    monkeypatch.setattr(os, "geteuid", lambda: 12345)
+    code, out = run(monkeypatch, capsys, cfg, ["sb-proposals"])
+    assert (code, out) == (0, {"pending": []})

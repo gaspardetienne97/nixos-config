@@ -79,6 +79,8 @@ def test_failures(server, tmp_path, reply, words):
     with pytest.raises(ToolError) as e:
         stt_client.transcribe(cfg, _audio(tmp_path), None)
     assert words in str(e.value) and e.value.code == 1
+    # Only a verdict on the audio itself is final; a broken service may do better elsewhere.
+    assert isinstance(e.value, stt_client.Refused) == (b'"unusable"' in reply or b'"too_long"' in reply)
 
 
 @pytest.mark.parametrize(
