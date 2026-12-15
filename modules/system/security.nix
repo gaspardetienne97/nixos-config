@@ -611,11 +611,12 @@
         "vsyscall=none"
         "debugfs=off"
         "oops=panic"
-        "module.sig_enforce=1"
-        # TODO: revisit lockdown=confidentiality — currently breaks audit-rules-nixos.service
-        # because confidentiality mode blocks audit reconfiguration at runtime (auditctl -b fails).
-        # integrity mode still provides module signing, kexec, and kernel code protection.
-        "lockdown=integrity"
+        # No module.sig_enforce=1 / lockdown=integrity: nixpkgs' kernels (6.18.64+) sign
+        # modules with per-build keys that only reach the kernel image through
+        # `boot.kernelPackages.rebuildImage` (see nixos/tests/kernel-module-verification.nix).
+        # With the stock image both reject every module, dm_crypt and nvme included: no boot.
+        # They were inert before (6.18.33 had no module signing). Re-enable together with a
+        # re-imaged kernel that carries the certificates (NVIDIA's included).
         "mce=0"
         "page_alloc.shuffle=1"
         "rng_core.default_quality=500"
