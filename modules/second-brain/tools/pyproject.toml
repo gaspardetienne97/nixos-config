@@ -16,6 +16,10 @@ vault-attach = "second_brain.cli:attach_main"
 vault-commit = "second_brain.cli:commit_main"
 vault-undo = "second_brain.cli:undo_main"
 vault-init = "second_brain.cli:init_main"
+sb-transcribe = "second_brain.cli:transcribe_main"
+sb-stt-serve = "second_brain.cli:stt_serve_main"
+sb-propose-hook = "second_brain.cli:propose_hook_main"
+sb-proposals = "second_brain.cli:proposals_main"
 
 [tool.setuptools.packages.find]
 include = ["second_brain*"]

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from second_brain import cli, history
-from second_brain.common import CONFLICT, INVALID
+from second_brain import cli, history, proposals, stt_client
+from second_brain.common import CONFLICT, INVALID, ToolError
 
 
 def run(monkeypatch, capsys, cfg, argv, stdin: bytes | None = None):
@@ -18,7 +18,7 @@ def run(monkeypatch, capsys, cfg, argv, stdin: bytes | None = None):
     monkeypatch.setattr(sys, "argv", argv)
     if stdin is not None:
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin), encoding="utf-8"))
-    main = getattr(cli, argv[0].removeprefix("vault-") + "_main")
+    main = getattr(cli, argv[0].removeprefix("vault-").removeprefix("sb-").replace("-", "_") + "_main")
     code = 0
     try:
         main()
@@ -41,7 +41,7 @@ def tracked(cfg):
 def test_every_console_script_resolves_to_a_cli_function():
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
-    assert len(scripts) == 8
+    assert len(scripts) == 12
     for name, target in scripts.items():
         module, func = target.split(":")
         assert module == "second_brain.cli", name
@@ -295,3 +295,97 @@ def test_add_line(monkeypatch, capsys, cfg):
     assert code == INVALID and "use append for the owner's notes" in out["error"]
     code, out = run(monkeypatch, capsys, cfg, ["vault-write", "add-line", "_meta/log.md"])
     assert code == INVALID and "--line" in out["error"]
+
+
+def _fake_stt(monkeypatch, reply=None, error=None):
+    def transcribe(cfg, audio, language):
+        assert language is None  # voice notes: the service detects the language
+        if error:
+            raise error
+        return reply
+
+    monkeypatch.setattr(stt_client, "transcribe", transcribe)
+
+
+def test_transcribe_writes_the_text(monkeypatch, capsys, cfg, tmp_path):
+    audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
+    audio.write_bytes(b"OGG")
+    _fake_stt(monkeypatch, {"ok": True, "engine": "parakeet-tdt-0.6b-v3", "device": "cpu",
+                            "language": "en", "cues": [[0, "hello"], [1, "world"]]})
+    code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
+    assert code == 0 and out == {"engine": "parakeet-tdt-0.6b-v3", "device": "cpu", "language": "en", "chars": 11}
+    assert out_file.read_text() == "hello world\n"
+
+
+def test_transcribe_failure_writes_nothing(monkeypatch, capsys, cfg, tmp_path):
+    audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
+    audio.write_bytes(b"OGG")
+    _fake_stt(monkeypatch, error=ToolError("unusable transcript (no speech); nothing to save"))
+    code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
+    assert code == 1 and "unusable transcript" in out["error"] and not out_file.exists()
+
+
+def test_transcribe_missing_file(monkeypatch, capsys, cfg, tmp_path):
+    code, _ = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(tmp_path / "nope"), "--out", str(tmp_path / "t")])
+    assert code == INVALID
+
+
+def _is_hook_failure_block(out):
+    return out["action"] == "block" and out["message"].startswith("Proposal hook failed (") and out[
+        "message"
+    ].endswith("); the change was not applied or recorded. Do not retry; tell the owner.")
+
+
+def test_propose_hook(monkeypatch, capsys, cfg):
+    event = {"tool_name": "skill_manage", "session_id": "s", "tool_input": {"action": "patch", "name": "capture"}}
+    code, out = run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=json.dumps(event).encode())
+    assert code == 0 and out["action"] == "block" and "proposal #1" in out["message"]
+    code, out = run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=b'{"tool_name": "terminal"}')
+    assert code == 0 and out == {}
+    # Hermes blocks a pre_tool_call on exit 2 or on a block directive; this gives both.
+    for bad, reason in ((b"not json", "hook payload is not JSON"), (b"[1]", "hook payload is not an object")):
+        code, out = run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=bad)
+        assert code == cli.HOOK_BLOCK == 2
+        assert _is_hook_failure_block(out) and f"({reason})" in out["message"]
+
+
+def test_propose_hook_fails_closed_on_an_unexpected_error(monkeypatch, capsys, cfg):
+    def hook(cfg, event, now):
+        raise PermissionError(13, "Permission denied", "proposals.jsonl")
+
+    monkeypatch.setattr(proposals, "hook", hook)
+    event = {"tool_name": "skill_manage", "tool_input": {"action": "edit", "name": "capture", "content": "x"}}
+    monkeypatch.setenv("SB_STATE_DIR", str(cfg.state_dir))
+    monkeypatch.setattr(sys, "argv", ["sb-propose-hook"])
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()), encoding="utf-8"))
+    with pytest.raises(SystemExit) as e:
+        cli.propose_hook_main()
+    assert e.value.code == 2
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert captured.out.count("\n") == 1 and _is_hook_failure_block(out)
+    assert "PermissionError" in out["message"]
+    assert "Traceback" in captured.err
+
+
+def test_proposals_review(monkeypatch, capsys, cfg):
+    event = {"tool_name": "skill_manage", "tool_input": {"action": "edit", "name": "capture", "content": "x"}}
+    run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=json.dumps(event).encode())
+    code, out = run(monkeypatch, capsys, cfg, ["sb-proposals"])
+    assert code == 0 and [p["id"] for p in out["pending"]] == [1]
+    code, _ = run(monkeypatch, capsys, cfg, ["sb-proposals", "reject", "1"])
+    assert code == INVALID  # rejecting needs a reason
+    code, out = run(monkeypatch, capsys, cfg, ["sb-proposals", "done", "1"])
+    assert code == 0 and out == {"decided": [1], "decision": "done"}
+
+
+def test_proposals_reminder_is_plain_text(monkeypatch, capsys, cfg):
+    monkeypatch.setenv("SB_STATE_DIR", str(cfg.state_dir))
+    monkeypatch.setattr(sys, "argv", ["sb-proposals", "reminder"])
+    cli.proposals_main()
+    assert capsys.readouterr().out == ""
+    event = {"tool_name": "skill_manage", "tool_input": {"action": "create", "name": "new"}}
+    run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=json.dumps(event).encode())
+    monkeypatch.setattr(sys, "argv", ["sb-proposals", "reminder"])
+    cli.proposals_main()
+    assert capsys.readouterr().out == "1 Hermes skill proposal is waiting for review (sb-proposals).\n"

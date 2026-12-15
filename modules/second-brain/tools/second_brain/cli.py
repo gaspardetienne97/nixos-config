@@ -7,7 +7,11 @@ is read inside run_cli, so a bad SB_* variable is a JSON error, not a traceback.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, NoReturn
 
 from . import daily, history, vault
@@ -28,6 +32,11 @@ Prints one JSON object. Exit codes:
 DASH_HINT = "(if a value starts with '-', write --opt=VALUE, or put -- before positional arguments)"
 PATH_HELP = "vault-relative path, e.g. '30-Resources/AI coding.md'"
 EXPECT_HELP = "the note's hash from vault-read"
+
+# Hermes (agent/shell_hooks.py, BLOCK_EXIT_CODE) blocks a pre_tool_call whose hook exits 2.
+# Any other failing exit with a non-directive JSON stdout (run_cli's {"error": ...}) lets
+# the call run, so sb-propose-hook reports its own failures this way, never via run_cli.
+HOOK_BLOCK = 2
 
 
 class _Parser(argparse.ArgumentParser):
@@ -227,5 +236,94 @@ def init_main() -> None:
             seeded = vault.seed_meta(cfg)
             commit = history.commit(cfg, "Seed _meta", mark=history.SEED)["commit"] if seeded else None
         return {**out, "seeded": seeded, "commit": commit}
+
+    run_cli(run)
+
+
+def transcribe_main() -> None:
+    p = _Parser(prog="sb-transcribe", description="Transcribe a voice note with the local service (Hermes' STT command).")
+    p.add_argument("audio", help="audio file (any format ffmpeg reads)")
+    p.add_argument("--out", required=True, help="where to write the plain-text transcript")
+    a = p.parse_args()
+
+    def run() -> dict[str, Any]:
+        from . import stt_client
+
+        audio = Path(a.audio)
+        if not audio.is_file():
+            raise ToolError(f"no such file: {a.audio}", code=INVALID)
+        reply = stt_client.transcribe(config(), audio, None)
+        text = " ".join(c.text for c in stt_client.cues(reply))
+        Path(a.out).write_text(text + "\n", encoding="utf-8")
+        return {"engine": reply.get("engine"), "device": reply.get("device"),
+                "language": reply.get("language"), "chars": len(text)}
+
+    run_cli(run)
+
+
+def stt_serve_main() -> None:
+    from . import stt_server  # stdin/stdout are the connection; no argparse, no JSON wrapper
+
+    stt_server.main()
+
+
+def propose_hook_main() -> None:
+    """Prints the hook's reply ({} or a block directive), exit 0. Any failure blocks the
+    call (a block directive and exit HOOK_BLOCK): an unrecorded skill change must not run."""
+    _Parser(prog="sb-propose-hook", description="Hermes pre_tool_call hook: skill_manage writes become proposals.").parse_args()
+    try:
+        from . import proposals
+
+        try:
+            event = json.loads(sys.stdin.read())
+        except ValueError:
+            raise ToolError("hook payload is not JSON", code=INVALID) from None
+        if not isinstance(event, dict):
+            raise ToolError("hook payload is not an object", code=INVALID)
+        reply = proposals.hook(config(), event, datetime.now(timezone.utc))
+    except ToolError as err:
+        reason = str(err)
+    except Exception as err:
+        traceback.print_exc(file=sys.stderr)
+        reason = f"internal error: {type(err).__name__}: {err}"
+    else:
+        emit(reply)
+        return
+    emit({
+        "action": "block",
+        "message": f"Proposal hook failed ({reason}); the change was not applied or recorded. "
+        "Do not retry; tell the owner.",
+    })
+    sys.exit(HOOK_BLOCK)
+
+
+def proposals_main() -> None:
+    p = _Parser(prog="sb-proposals", description="Review Hermes' skill proposals.")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("list", help="pending proposals (default)")
+    done = sub.add_parser("done", help="applied (by a commit to the skills)")
+    done.add_argument("id", type=_positive)
+    done.add_argument("reason", nargs="?")
+    rej = sub.add_parser("reject", help="not applied")
+    rej.add_argument("id", type=_positive)
+    rej.add_argument("reason")
+    sub.add_parser("reminder", help="one plain line for the weekly cron, or nothing")
+    a = p.parse_args()
+
+    from . import proposals
+
+    if a.cmd == "reminder":
+        line = proposals.reminder(config())
+        if line:
+            print(line)
+        return
+
+    def run() -> dict[str, Any]:
+        cfg, now = config(), datetime.now(timezone.utc)
+        if a.cmd == "done":
+            return proposals.decide(cfg, a.id, "done", a.reason, now)
+        if a.cmd == "reject":
+            return proposals.decide(cfg, a.id, "rejected", a.reason, now)
+        return {"pending": proposals.pending(cfg)}
 
     run_cli(run)
