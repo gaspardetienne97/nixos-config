@@ -1,7 +1,6 @@
 import json
 import signal
 import subprocess
-import sys
 import types
 from pathlib import Path
 from typing import ClassVar
@@ -423,7 +422,10 @@ def test_unusable_metadata_is_an_error(monkeypatch, cfg, out):
 
 @pytest.fixture
 def no_whisper(monkeypatch):
-    monkeypatch.setitem(sys.modules, "faster_whisper", None)  # importing it would raise ImportError
+    def refuse(*args, **kwargs):
+        raise AssertionError("the transcription service must not be called")
+
+    monkeypatch.setattr(youtube.stt_client, "transcribe", refuse)
 
 
 @pytest.mark.parametrize(
@@ -449,31 +451,33 @@ def test_no_captions_refuses_before_downloading_audio(monkeypatch, cfg, no_whisp
     assert len(calls) == 1  # metadata only: no caption track, no audio download
 
 
-def test_whisper_transcribes_when_there_are_no_captions(monkeypatch, cfg):
-    calls, models = [], []
+def test_transcribes_through_the_service_when_there_are_no_captions(monkeypatch, cfg):
+    calls, sent = [], []
 
-    class WhisperModel:
-        def __init__(self, name, **kwargs):
-            models.append((name, kwargs))
+    def transcribe(c, audio, language):
+        sent.append((audio.read_bytes(), language))
+        return {"ok": True, "engine": "parakeet-tdt-0.6b-v3", "device": "cpu", "language": "fr",
+                "seconds": 30.0, "cues": [[0.0, "so"], [2.0, "so it begins"]]}
 
-        def transcribe(self, path, **kwargs):
-            assert Path(path).read_bytes() == b"audio"
-            segments = [
-                types.SimpleNamespace(start=0.0, text=" so "),
-                types.SimpleNamespace(start=1.0, text="  "),
-                types.SimpleNamespace(start=2.0, text="so it begins"),
-            ]
-            return iter(segments), types.SimpleNamespace(language="fr")
-
-    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=WhisperModel))
+    monkeypatch.setattr(youtube.stt_client, "transcribe", transcribe)
     monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
-    info = {"title": "T", "duration": 30, "was_live": True, "live_status": "was_live"}
+    info = {"title": "T", "duration": 30, "language": "fr", "was_live": True, "live_status": "was_live"}
     monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking(info, calls))
     got = youtube.extract_video(WATCH, cfg)
     assert got["text"] == "[00:00] so so it begins"  # not rolling: nothing dropped
-    assert got["meta"]["captions"] == "whisper-tiny"
+    assert got["meta"]["captions"] == "parakeet-tdt-0.6b-v3"
     assert got["meta"]["caption_language"] == "fr"
-    assert models == [
-        ("tiny", {"device": "cpu", "compute_type": "int8", "download_root": str(cfg.state_dir / "whisper-models")})
-    ]
+    assert sent == [(b"audio", "fr")]
     assert calls[1][:2] == ("-f", "bestaudio/best")
+
+
+def test_unusable_transcript_is_an_error(monkeypatch, cfg):
+    def transcribe(c, audio, language):
+        raise ToolError("unusable transcript (mostly repeated text); nothing to save")
+
+    monkeypatch.setattr(youtube.stt_client, "transcribe", transcribe)
+    monkeypatch.setattr(youtube, "api_transcript", lambda vid: None)
+    monkeypatch.setattr(youtube, "run_ytdlp", _ytdlp_faking({"title": "T", "duration": 30}, []))
+    with pytest.raises(ToolError) as e:
+        youtube.extract_video(WATCH, cfg)
+    assert "unusable transcript" in str(e.value)

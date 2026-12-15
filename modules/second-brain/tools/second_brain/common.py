@@ -51,8 +51,9 @@ class Config:
     vault_dir: Path
     state_dir: Path
     document_dir: Path  # Hermes' Telegram document cache: the only local files we read
-    whisper_model: str
-    whisper_max_seconds: int
+    whisper_max_seconds: int  # transcription cap, whatever the engine
+    stt_socket: Path
+    stt_timeout: int  # seconds the client waits for a reply
 
     @property
     def git_dir(self) -> Path:
@@ -71,19 +72,23 @@ class Config:
         return self.state_dir / "nextcloud-scan-request"
 
 
+def _int_env(name: str, default: str) -> int:
+    raw = os.environ.get(name, default)
+    try:
+        return int(raw)
+    except ValueError:
+        raise ToolError(f"{name} must be an integer, got {raw!r}") from None
+
+
 def config() -> Config:
     env = os.environ.get
-    max_seconds = env("SB_WHISPER_MAX_SECONDS", "7200")
-    try:
-        whisper_max_seconds = int(max_seconds)
-    except ValueError:
-        raise ToolError(f"SB_WHISPER_MAX_SECONDS must be an integer, got {max_seconds!r}") from None
     return Config(
         vault_dir=Path(env("SB_VAULT_DIR", "/vault/datastorage/obsidian")),
         state_dir=Path(env("SB_STATE_DIR", "/var/lib/hermes/second-brain")),
         document_dir=Path(env("SB_DOCUMENT_DIR", "/var/lib/hermes/.hermes/cache/documents")),
-        whisper_model=env("SB_WHISPER_MODEL", "small"),
-        whisper_max_seconds=whisper_max_seconds,
+        whisper_max_seconds=_int_env("SB_WHISPER_MAX_SECONDS", "7200"),
+        stt_socket=Path(env("SB_STT_SOCKET", "/run/second-brain/stt.sock")),
+        stt_timeout=_int_env("SB_STT_TIMEOUT", "3600"),
     )
 
 

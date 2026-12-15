@@ -85,6 +85,7 @@ def cfg(tmp_path, monkeypatch):
         vault_dir=vault,
         state_dir=tmp_path / "state",
         document_dir=documents,
-        whisper_model="tiny",
         whisper_max_seconds=60,
+        stt_socket=tmp_path / "no-stt.sock",
+        stt_timeout=5,
     )

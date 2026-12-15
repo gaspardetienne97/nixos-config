@@ -1,7 +1,7 @@
 """YouTube: youtube-transcript-api first (one request), yt-dlp for metadata
-and one fallback caption track, local Whisper only when there are no
-captions. Throttling (429, IP block, bot check) exits 3 so the agent can
-schedule a retry instead of failing.
+and one fallback caption track, the local transcription service
+(stt_server.py) only when there are no captions. Throttling (429, IP block,
+bot check) exits 3 so the agent can schedule a retry instead of failing.
 
 yt-dlp only ever sees the canonical watch URL rebuilt from the video ID,
 after `--`, with config files and plugins ignored: no playlist expansion,
@@ -38,6 +38,7 @@ from youtube_transcript_api._errors import (
     YouTubeRequestFailed,
 )
 
+from . import stt_client
 from .captions import Chapter, Cue, captions_to_text, named_chapters, parse_srt
 from .common import INVALID, RATE_LIMITED, Config, ToolError
 
@@ -194,8 +195,8 @@ def _ytdlp_captions(url: str, info: dict[str, Any], tmp: Path) -> Transcript | N
     return (cues, lang.removesuffix("-orig")) if cues else None
 
 
-def _whisper(url: str, tmp: Path, cfg: Config, info: dict[str, Any]) -> Transcript:
-    # Every refusal comes before the download: a live stream's audio never ends.
+def _transcribe(url: str, tmp: Path, cfg: Config, info: dict[str, Any]) -> tuple[Transcript, str]:
+    """-> ((cues, language), engine). Every refusal comes before the download: a live stream's audio never ends."""
     if info.get("is_live") or info.get("live_status") in LIVE_STATUSES:
         raise ToolError("live stream has no captions yet; send it again after it ends")
     duration = info.get("duration")
@@ -210,17 +211,8 @@ def _whisper(url: str, tmp: Path, cfg: Config, info: dict[str, Any]) -> Transcri
     audio = next(tmp.glob("audio.*"), None)
     if audio is None:
         raise ToolError("could not download audio for transcription")
-    from faster_whisper import WhisperModel  # heavy; only when needed
-
-    model = WhisperModel(
-        cfg.whisper_model,
-        device="cpu",
-        compute_type="int8",
-        download_root=str(cfg.state_dir / "whisper-models"),
-    )
-    segments, detected = model.transcribe(str(audio), vad_filter=True)
-    cues = [Cue(s.start, s.text.strip()) for s in segments if s.text.strip()]
-    return cues, getattr(detected, "language", None)
+    reply = stt_client.transcribe(cfg, audio, info.get("language"))
+    return (stt_client.cues(reply), reply.get("language")), str(reply.get("engine") or "local")
 
 
 def _metadata(url: str) -> dict[str, Any]:
@@ -245,7 +237,8 @@ def extract_video(url: str, cfg: Config) -> dict[str, Any]:
         if not got:
             got, captions, rolling = _ytdlp_captions(url, info, tmp), "yt-dlp", True
         if not got:
-            got, captions, rolling = _whisper(url, tmp, cfg, info), f"whisper-{cfg.whisper_model}", False
+            got, captions = _transcribe(url, tmp, cfg, info)
+            rolling = False
     cues, language = got
     # Named once, so meta.chapters and the text's headings agree.
     chapters = named_chapters(
