@@ -1,0 +1,142 @@
+import io
+import json
+import wave
+from pathlib import Path
+
+import pytest
+
+from second_brain import stt, stt_server
+from second_brain.captions import Cue
+
+SPEECH = [Cue(float(i), f"sentence number {i} says something new") for i in range(40)]
+LOOP = [Cue(float(i), "ou pa ka di sa ou pa ka di sa") for i in range(40)]
+
+
+class FakeEngines:
+    def __init__(self, detected="en", parakeet=SPEECH, whisper=SPEECH, whisper_device="cuda"):
+        self.detected, self._parakeet, self._whisper, self.whisper_device = detected, parakeet, whisper, whisper_device
+        self.calls = []
+
+    def detect_language(self, wav):
+        self.calls.append("detect")
+        return self.detected
+
+    def parakeet(self, wav):
+        self.calls.append("parakeet")
+        return self._parakeet
+
+    def whisper(self, wav, language):
+        self.calls.append(("whisper", language))
+        return self._whisper, language or self.detected, self.whisper_device
+
+
+@pytest.fixture
+def fake_wav(monkeypatch):
+    """Replace ffmpeg: write a silent 16 kHz mono WAV of `seconds` length."""
+    state = {"seconds": 90.0, "fail": None}
+
+    def to_wav(src, dst):
+        if state["fail"]:
+            raise stt_server.Failure("bad_audio", state["fail"])
+        assert Path(src).read_bytes() == b"AUDIO"
+        with wave.open(str(dst), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\0\0" * int(16000 * state["seconds"]))
+
+    monkeypatch.setattr(stt_server, "_to_wav", to_wav)
+    return state
+
+
+def _serve(engines, language=None, max_seconds=2700, audio=b"AUDIO", header=None):
+    inp = io.BytesIO((header if header is not None else stt.encode_header(language, max_seconds)) + audio)
+    out = io.BytesIO()
+    stt_server.serve(inp, out, lambda: engines)
+    raw = out.getvalue()
+    assert raw.endswith(b"\n") and raw.count(b"\n") == 1
+    return json.loads(raw)
+
+
+def test_detected_english_goes_to_parakeet(fake_wav):
+    e = FakeEngines(detected="en")
+    got = _serve(e)
+    assert e.calls == ["detect", "parakeet"]
+    assert got["ok"] and got["engine"] == stt_server.PARAKEET and got["device"] == "cpu"
+    assert got["language"] == "en" and got["seconds"] == 90.0
+    assert got["cues"][0] == [0.0, "sentence number 0 says something new"]
+
+
+def test_a_hint_skips_detection(fake_wav):
+    e = FakeEngines(detected="ht")
+    got = _serve(e, language="fr-FR")
+    assert e.calls == ["parakeet"] and got["language"] == "fr"
+
+
+def test_other_languages_go_to_whisper(fake_wav):
+    e = FakeEngines(detected="ht")
+    got = _serve(e)
+    assert e.calls == ["detect", ("whisper", "ht")]
+    assert got["engine"] == stt_server.WHISPER and got["device"] == "cuda" and got["language"] == "ht"
+
+
+def test_whisper_on_cpu_is_reported(fake_wav):
+    got = _serve(FakeEngines(detected="ht", whisper_device="cpu"))
+    assert got["device"] == "cpu"
+
+
+def test_a_wrong_hint_is_retried_with_detection(fake_wav):
+    e = FakeEngines(detected="ht", parakeet=LOOP)
+    got = _serve(e, language="fr")
+    assert e.calls == ["parakeet", "detect", ("whisper", "ht")]
+    assert got["ok"] and got["language"] == "ht"
+
+
+def test_garbage_is_refused(fake_wav):
+    got = _serve(FakeEngines(detected="ht", whisper=LOOP))
+    assert got == {"ok": False, "error": "unusable", "detail": "mostly repeated text"}
+
+
+def test_garbage_with_a_correct_hint_is_not_retried(fake_wav):
+    e = FakeEngines(detected="fr", parakeet=LOOP)
+    got = _serve(e, language="fr")
+    assert e.calls == ["parakeet", "detect"] and got["error"] == "unusable"
+
+
+def test_too_long_is_refused_before_transcribing(fake_wav):
+    fake_wav["seconds"] = 120.0
+    e = FakeEngines()
+    got = _serve(e, max_seconds=60)
+    assert got["error"] == "too_long" and "2 min is over the 1-min cap" in got["detail"]
+    assert e.calls == []
+
+
+@pytest.mark.parametrize(
+    ("header", "audio", "words"),
+    [(b"", b"", "missing header"), (b"not json\n", b"AUDIO", "unreadable header"),
+     (stt.encode_header(None, 60), b"", "no audio")],
+)
+def test_bad_requests(fake_wav, header, audio, words):
+    got = _serve(FakeEngines(), header=header, audio=audio)
+    assert got["error"] == "bad_request" and words in got["detail"]
+
+
+def test_audio_ffmpeg_cannot_read(fake_wav):
+    fake_wav["fail"] = "Invalid data found when processing input"
+    got = _serve(FakeEngines())
+    assert got == {"ok": False, "error": "bad_audio", "detail": "Invalid data found when processing input"}
+
+
+def test_crash_is_one_json_line(fake_wav):
+    class Broken(FakeEngines):
+        def parakeet(self, wav):
+            raise RuntimeError("boom")
+
+    got = _serve(Broken())
+    assert got == {"ok": False, "error": "internal", "detail": "RuntimeError: boom"}
+
+
+def test_audio_over_the_byte_limit(fake_wav, monkeypatch):
+    monkeypatch.setattr(stt_server, "MAX_AUDIO_BYTES", 3)
+    got = _serve(FakeEngines())
+    assert got["error"] == "bad_request" and "over 0 MB" in got["detail"]
