@@ -25,6 +25,7 @@
     ../../modules/system/backup.nix
     ../../modules/system/firefly.nix
     ../../modules/system/ollama.nix
+    ../../modules/system/nvidia.nix
     ../../modules/system/authentik.nix
     ../../modules/system/nextcloud.nix
     ../../modules/system/nixarr.nix
@@ -51,6 +52,7 @@
       backup.enable = true;
       #firefly.enable = true;
       ollama.enable = true;
+      nvidia.enable = true;
       authentik = {
         enable = true;
         # Public identifier, not a secret. Its client secret lives in sops as

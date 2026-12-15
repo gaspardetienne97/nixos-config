@@ -1,5 +1,6 @@
 # Local models for the knowledge agent, on the existing Ollama service
-# (modules/system/ollama.nix). CPU-only: the P2000 is on nouveau, no CUDA.
+# (modules/system/ollama.nix). On the P2000 through Vulkan
+# (modules/system/nvidia.nix).
 { config, lib, ... }:
 let
   cfg = config.modules.knowledgeAgent;

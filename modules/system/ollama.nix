@@ -1,7 +1,7 @@
 # Ollama module - Local LLM runner
 # Provides configuration for running large language models locally
 # Features:
-# - CPU/GPU acceleration support
+# - Vulkan on the P2000
 # - Local model management
 # - API endpoint for model interaction
 {
@@ -38,11 +38,14 @@ in
       };
     };
 
-    environment.systemPackages = [ pkgs.ollama ];
-    # Enable Ollama support
+    # Vulkan on the P2000: from the public cache (a CUDA build would need
+    # CUDA 12.x for Pascal, compiled locally). The iGPU also exposes Vulkan,
+    # so pin the NVIDIA device (index checked with `vulkaninfo --summary`).
+    environment.systemPackages = [ config.services.ollama.package ];
     services.ollama = {
       enable = true;
-      #acceleration = "cuda";
+      package = pkgs.ollama-vulkan;
+      environmentVariables.GGML_VK_VISIBLE_DEVICES = "0";
     };
   };
 }
