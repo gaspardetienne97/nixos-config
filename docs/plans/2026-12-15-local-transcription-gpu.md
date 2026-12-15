@@ -18,12 +18,9 @@ no-agent cron, pytest.
 
 **Design:** `docs/plans/2026-12-15-local-transcription-gpu-design.md` (commit 4b34aef).
 
-**Deviation from the design:** the pinned nixpkgs is a `builtins.fetchTarball` inside
-`modules/second-brain/stt.nix`, not a new flake input. The effect is the same (bump it deliberately), and
-it avoids `flake.nix`/`flake.lock` edits, which differ heavily between `second-brain-v2` and the working
-tree. The commands are named `sb-*` (like the existing `vault-*` scripts) instead of `second-brain <sub>`.
-Parakeet stays CPU-only in code; moving it to the card is a follow-up after timing (it would need the
-fp32 model files and a CUDA `onnxruntime`).
+**Design alignment:** the design was updated after review to match this plan: the pinned nixpkgs is a
+`builtins.fetchTarball` in `modules/second-brain/stt.nix` (not a flake input), the commands are `sb-*`,
+Parakeet stays CPU-only in this change, and the garbage check's thresholds are calibrated (Task 1 Step 0).
 
 **Standing rules (from the owner):**
 
@@ -105,6 +102,32 @@ If `$S/pyenv` is missing:
 - Create: `modules/second-brain/tools/second_brain/stt.py`
 - Test: `modules/second-brain/tools/tests/test_stt.py`
 
+**Step 0: Calibrate the garbage check on real transcripts.** The raw extractions in
+`/var/lib/hermes/second-brain/raw/` (good ones such as the Wharton video, and test 3's garbled Creole
+one, `9b9824720103.md`) are only readable by `hermes`. Write `$S/calibrate.py` (no dependencies):
+
+```python
+import pathlib, re, sys
+
+for p in sorted(pathlib.Path(sys.argv[1]).glob("*.md")):
+    text = p.read_text(errors="replace")
+    stamps = [int(m) * 60 + int(s) for m, s in re.findall(r"\[(\d+):(\d\d)\]", text)]
+    if not stamps:
+        continue  # articles and PDFs: no timestamps
+    words = re.sub(r"\[\d+:\d\d\]", " ", text).split()
+    tri = list(zip(words, words[1:], words[2:]))
+    ratio = len(set(tri)) / len(tri) if tri else 0
+    minutes = max(stamps) / 60 or 1
+    print(f"{p.name}  {minutes:5.1f} min  {len(words) / minutes:6.1f} wpm  distinct trigrams {ratio:.2f}")
+```
+
+There is no system `python3`, so first `PY=$(nix build --no-link --print-out-paths nixpkgs#python3)/bin/python3`,
+then ask the owner to run the printed command
+`sudo -u hermes $PY -I $S/calibrate.py /var/lib/hermes/second-brain/raw | tee $S/calibrate.log`
+(read-only; `$S` must be readable by `hermes`, or copy `calibrate.py` to `/tmp` first). Expected: normal videos well above 5 wpm and 0.2; `9b9824720103.md` below at least one.
+If not, adjust `MIN_WORDS_PER_MINUTE` / `MIN_DISTINCT_TRIGRAMS` in Step 3 and the tests' numbers, and
+note the measured values in the constants' comments.
+
 **Step 1: Write the failing tests**
 
 ```python
@@ -171,6 +194,11 @@ def test_too_few_words_for_the_length_is_unusable():
     assert stt.unusable(_cues("hello there " * 10), seconds=600) == "20 words in 10 min"
 
 
+def test_a_mostly_played_lesson_is_usable():
+    talk = " ".join(f"now try bar {i} slowly" for i in range(12))  # 60 words in 10 min
+    assert stt.unusable(_cues(talk), seconds=600) is None
+
+
 def test_short_audio_is_not_judged_by_words_per_minute():
     assert stt.unusable(_cues("yes"), seconds=30) is None
 
@@ -213,10 +241,12 @@ PARAKEET_LANGS = frozenset(
     "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".split()
 )
 
-# Speech runs 100-160 words a minute; a talk with long demos still clears 20.
-MIN_WORDS_PER_MINUTE = 20
+# Deliberately low: a guitar lesson that is mostly playing is still worth a note.
+# This only catches near-silence passed off as a transcript. (Task 1 Step 0 calibrates.)
+MIN_WORDS_PER_MINUTE = 5
 # Below this share of distinct word triples, the text is a loop (test 3's Creole video).
-MIN_DISTINCT_TRIGRAMS = 0.3
+# Counting ("one and two and ...") repeats too, so stay well under normal speech (~0.5+).
+MIN_DISTINCT_TRIGRAMS = 0.2
 
 
 @dataclass(frozen=True)
@@ -732,7 +762,10 @@ class ServerConfig:
 
 
 class RealEngines:
-    """Models load on first use: a request that only needs Parakeet never touches the card."""
+    """Models load on first use. A request with a Parakeet-language hint never touches the
+    card; one without a hint (every voice note) loads Whisper turbo to detect the language.
+    That costs a few seconds per voice note, and is kept on purpose: small Whisper models
+    confuse Haitian Creole with French. Task 13 measures it."""
 
     def __init__(self, cfg: ServerConfig):
         self.cfg = cfg
@@ -766,8 +799,11 @@ class RealEngines:
     def detect_language(self, wav: Path) -> str:
         from faster_whisper import decode_audio
 
+        started = time.monotonic()
         audio = decode_audio(str(wav), sampling_rate=SAMPLE_RATE)[: DETECT_SECONDS * SAMPLE_RATE]
         language, _prob, _all = self._with_whisper(lambda m: m.detect_language(audio=audio))
+        # The journal line Task 13 times voice notes by (model load included).
+        print(f"sb-stt: detected {language} in {time.monotonic() - started:.1f} s on {self._device}", file=sys.stderr)
         return language
 
     def whisper(self, wav: Path, language: str | None) -> tuple[list[Cue], str, str]:
@@ -795,7 +831,7 @@ def main() -> None:
     serve(sys.stdin.buffer, sys.stdout.buffer, lambda: RealEngines(cfg))
 ```
 
-Move `import os` to the top-level imports block (keep imports sorted).
+Move `import os` to the top-level imports block and add `import time` there (keep imports sorted).
 
 **Step 4: Run the tests to verify they pass.** Expected: all of `test_stt_server.py` PASS.
 
@@ -1367,25 +1403,92 @@ $S/sb-commit.sh "feat(second-brain): Hermes skill edits become proposals for rev
 - Modify: `modules/second-brain/tools/pyproject.toml` (`[project.scripts]`)
 - Test: `modules/second-brain/tools/tests/test_cli.py` (append)
 
-**Step 1: Write the failing tests (append to `test_cli.py`; reuse its existing helper for running a
-`*_main` with argv and capturing JSON/exit code; read the top of the file first and follow it).** Cases:
+**Step 1: Update the helpers in `test_cli.py`.** `run()` maps `argv[0]` to a function with
+`argv[0].removeprefix("vault-") + "_main"`, which can't find `sb-propose-hook`. Change that line to:
 
-1. `sb-transcribe <file> --out <path>` with `stt_client.transcribe` monkeypatched to return cues
-   `[[0, "hello"], [1, "world"]]` → exit 0, the out file contains `hello world\n`, stdout JSON has
-   `engine`, `language`, `chars`.
-2. `sb-transcribe` when the client raises `ToolError("unusable transcript (no speech); nothing to save")`
-   → exit 1, JSON `error`, no out file.
-3. `sb-transcribe` for a missing input file → exit 2.
-4. `sb-propose-hook` with stdin `{"tool_name": "skill_manage", "tool_input": {"action": "patch", "name": "capture"}}`
-   → stdout JSON `action == "block"`; with `{"tool_name": "terminal"}` → stdout `{}`; with stdin `not json`
-   → exit 2 (Hermes then blocks: `fail_closed`).
-5. `sb-proposals` → JSON `{"pending": [...]}`; `sb-proposals done 1` → `decided`;
-   `sb-proposals reject 1` without a reason → exit 2 (a reason is required to reject);
-   `sb-proposals reminder` prints the plain line (not JSON) or nothing.
+```python
+    main = getattr(cli, argv[0].removeprefix("vault-").removeprefix("sb-").replace("-", "_") + "_main")
+```
 
-**Step 2: Run them to verify they fail.**
+and in `test_every_console_script_resolves_to_a_cli_function` change `assert len(scripts) == 8` to
+`assert len(scripts) == 12`.
 
-**Step 3: Implement (append to `cli.py`)**
+**Step 2: Write the failing tests (append to `test_cli.py`)**
+
+```python
+from second_brain import stt_client
+from second_brain.common import ToolError
+
+
+def _fake_stt(monkeypatch, reply=None, error=None):
+    def transcribe(cfg, audio, language):
+        assert language is None  # voice notes: the service detects the language
+        if error:
+            raise error
+        return reply
+
+    monkeypatch.setattr(stt_client, "transcribe", transcribe)
+
+
+def test_transcribe_writes_the_text(monkeypatch, capsys, cfg, tmp_path):
+    audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
+    audio.write_bytes(b"OGG")
+    _fake_stt(monkeypatch, {"ok": True, "engine": "parakeet-tdt-0.6b-v3", "device": "cpu",
+                            "language": "en", "cues": [[0, "hello"], [1, "world"]]})
+    code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
+    assert code == 0 and out == {"engine": "parakeet-tdt-0.6b-v3", "device": "cpu", "language": "en", "chars": 11}
+    assert out_file.read_text() == "hello world\n"
+
+
+def test_transcribe_failure_writes_nothing(monkeypatch, capsys, cfg, tmp_path):
+    audio, out_file = tmp_path / "v.ogg", tmp_path / "t.txt"
+    audio.write_bytes(b"OGG")
+    _fake_stt(monkeypatch, error=ToolError("unusable transcript (no speech); nothing to save"))
+    code, out = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(audio), "--out", str(out_file)])
+    assert code == 1 and "unusable transcript" in out["error"] and not out_file.exists()
+
+
+def test_transcribe_missing_file(monkeypatch, capsys, cfg, tmp_path):
+    code, _ = run(monkeypatch, capsys, cfg, ["sb-transcribe", str(tmp_path / "nope"), "--out", str(tmp_path / "t")])
+    assert code == INVALID
+
+
+def test_propose_hook(monkeypatch, capsys, cfg):
+    event = {"tool_name": "skill_manage", "session_id": "s", "tool_input": {"action": "patch", "name": "capture"}}
+    code, out = run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=json.dumps(event).encode())
+    assert code == 0 and out["action"] == "block" and "proposal #1" in out["message"]
+    code, out = run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=b'{"tool_name": "terminal"}')
+    assert code == 0 and out == {}
+    code, _ = run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=b"not json")
+    assert code == INVALID  # Hermes blocks the call: fail_closed
+
+
+def test_proposals_review(monkeypatch, capsys, cfg):
+    event = {"tool_name": "skill_manage", "tool_input": {"action": "edit", "name": "capture", "content": "x"}}
+    run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=json.dumps(event).encode())
+    code, out = run(monkeypatch, capsys, cfg, ["sb-proposals"])
+    assert code == 0 and [p["id"] for p in out["pending"]] == [1]
+    code, _ = run(monkeypatch, capsys, cfg, ["sb-proposals", "reject", "1"])
+    assert code == INVALID  # rejecting needs a reason
+    code, out = run(monkeypatch, capsys, cfg, ["sb-proposals", "done", "1"])
+    assert code == 0 and out == {"decided": [1], "decision": "done"}
+
+
+def test_proposals_reminder_is_plain_text(monkeypatch, capsys, cfg):
+    monkeypatch.setenv("SB_STATE_DIR", str(cfg.state_dir))
+    monkeypatch.setattr(sys, "argv", ["sb-proposals", "reminder"])
+    cli.proposals_main()
+    assert capsys.readouterr().out == ""
+    event = {"tool_name": "skill_manage", "tool_input": {"action": "create", "name": "new"}}
+    run(monkeypatch, capsys, cfg, ["sb-propose-hook"], stdin=json.dumps(event).encode())
+    monkeypatch.setattr(sys, "argv", ["sb-proposals", "reminder"])
+    cli.proposals_main()
+    assert capsys.readouterr().out == "1 Hermes skill proposal is waiting for review (sb-proposals).\n"
+```
+
+**Step 3: Run them to verify they fail.**
+
+**Step 4: Implement (append to `cli.py`)**
 
 ```python
 def transcribe_main() -> None:
@@ -1474,9 +1577,9 @@ sb-propose-hook = "second_brain.cli:propose_hook_main"
 sb-proposals = "second_brain.cli:proposals_main"
 ```
 
-**Step 4: Run the whole suite.** Expected: all PASS.
+**Step 5: Run the whole suite.** Expected: all PASS.
 
-**Step 5: Commit**
+**Step 6: Commit**
 
 ```bash
 $S/sb-commit.sh "feat(second-brain): sb-transcribe, sb-stt-serve, sb-propose-hook, sb-proposals" \
@@ -1677,14 +1780,16 @@ export SB_STT_PARAKEET_DIR=$(nix build --no-link --print-out-paths $M.parakeet) 
        SB_STT_VAD_DIR=$(nix build --no-link --print-out-paths $M.vad) \
        SB_STT_WHISPER_DIR=$(nix build --no-link --print-out-paths $M.whisper) \
        HF_HUB_OFFLINE=1
-ffmpeg -f lavfi -i "sine=frequency=440:duration=3" -ac 1 -ar 16000 $S/tone.wav   # use a real speech clip if one is at hand
+# 30 s of speech: the Wharton video from Phase 1 test 2 (any English talk works).
+yt-dlp -f bestaudio -o "$S/talk.%(ext)s" -- '<Wharton video URL from the vault note>'
+ffmpeg -i $S/talk.* -ss 60 -t 30 -ac 1 -ar 16000 $S/speech.wav
+# `unshare -rn`: a new user and network namespace with no interfaces, so a
+# download attempt fails instead of quietly succeeding.
 { printf '{"v": 1, "language": "en", "max_seconds": 60}\n'; cat $S/speech.wav; } \
-  | systemd-run --user --pipe --wait -p PrivateNetwork=yes env SB_STT_PARAKEET_DIR=$SB_STT_PARAKEET_DIR \
-      SB_STT_VAD_DIR=$SB_STT_VAD_DIR SB_STT_WHISPER_DIR=$SB_STT_WHISPER_DIR HF_HUB_OFFLINE=1 $SRV/bin/sb-stt-serve
+  | unshare -rn $SRV/bin/sb-stt-serve
 ```
 
-For `$S/speech.wav`, extract 30 s from the Wharton video already captured (test 2) with yt-dlp + ffmpeg,
-or record one. Expected: `{"ok": true, "engine": "parakeet-tdt-0.6b-v3", ...}` with sensible text, with
+Expected: `{"ok": true, "engine": "parakeet-tdt-0.6b-v3", ...}` with sensible text, with
 no network (proves the models load offline). Repeat with `"language": "ht"` and a Creole clip: Whisper
 loads, CUDA is unavailable before the driver, so expect `"device": "cpu"`. Note both timings.
 
@@ -1827,7 +1932,7 @@ $S/sb-commit.sh "feat(system): NVIDIA P2000 on the legacy 580 driver; Ollama on 
         SB_STT_VAD_DIR = "${models.vad}";
         SB_STT_WHISPER_DIR = "${models.whisper}";
         HF_HUB_OFFLINE = "1";
-        OMP_NUM_THREADS = "4"; # leave cores for everything else on the box
+        HOME = "/tmp"; # DynamicUser has no home; any library cache lands in PrivateTmp
       };
       serviceConfig = {
         ExecStart = "${sttServer}/bin/sb-stt-serve";
@@ -1835,9 +1940,15 @@ $S/sb-commit.sh "feat(system): NVIDIA P2000 on the legacy 580 driver; Ollama on 
         StandardOutput = "socket";
         StandardError = "journal";
         DynamicUser = true;
-        # The 45-min cap's worst case: Whisper on the CPU after a CUDA failure.
-        RuntimeMaxSec = "55min";
+        # Timeouts nest: this (50 min) < the client's SB_STT_TIMEOUT (52 min) <
+        # capture's terminal timeout (60 min, which also covers the download), so
+        # the owner always gets the innermost, most specific error.
+        # Worst case it guards: 45 min of Creole on the CPU after a CUDA failure.
+        RuntimeMaxSec = "50min";
         MemoryMax = "6G";
+        # Second to everything else on the box (onnxruntime and CTranslate2 use
+        # every core by default).
+        CPUWeight = 50;
         Nice = 5;
         # No network at all: audio from strangers never reaches the internet.
         PrivateNetwork = true;
@@ -1895,7 +2006,8 @@ $S/sb-commit.sh "feat(second-brain): socket-activated transcription service" mod
 
 **Step 1: Tool settings (the `tools = pkgs.callPackage ...` block).** Remove `SB_WHISPER_MODEL` and its
 comment; keep `SB_WHISPER_MAX_SECONDS = "2700";` with the comment "Cap on audio sent to the
-transcription service (45 min)"; add `SB_STT_SOCKET = "/run/second-brain/stt.sock";`.
+transcription service (45 min)"; add `SB_STT_SOCKET = "/run/second-brain/stt.sock";` and
+`SB_STT_TIMEOUT = "3120";` (52 min: see the timeout comment in `stt.nix`).
 
 **Step 2: Voice notes.** Replace the `stt` block:
 
@@ -1974,15 +2086,15 @@ Check: `hcfg.package` is the Hermes module's package option name (`services.herm
 `hermes cron list --all` prints job names (run it once by hand after deploy to confirm the grep).
 Saturday 09:00 is a guess: ask the owner when the reminder should come.
 
-**Step 7: Build the system.** Expected: a store path. Then inspect the generated config:
+**Step 7: Build the system.** Expected: a store path. Then check the settings Hermes will merge:
 
 ```bash
-TOP=$(nix build --no-link --print-out-paths .#nixosConfigurations.nixos.config.system.build.toplevel)
-grep -A12 -E '^(stt|hooks):' $(grep -o '/nix/store/[^ ]*hermes-config.yaml' -r $TOP/etc/systemd/system/hermes-agent.service | head -1)
+C=.#nixosConfigurations.nixos.config.services.hermes-agent.settings
+nix eval --json $C.stt; nix eval --json $C.hooks; nix eval --json $C.hooks_auto_accept
 ```
 
-(If the config file isn't referenced that way, find it with `systemctl cat`-style inspection of the
-unit in `$TOP`.)
+Expected: `provider = "local-asr"` with the command; one `pre_tool_call` entry on `skill_manage`;
+`true`.
 
 **Step 8: Commit**
 
@@ -2070,9 +2182,13 @@ enough: ask the owner).
 | E | A music or noise clip as a voice note or video | `unusable transcript`; nothing saved |
 | F | `undo 9af6c74` (Phase 1 test 6) | Succeeds now |
 | G | Ask the bot to change its capture skill | It answers "recorded as proposal #N"; `sb-proposals` lists it |
+| H | (no message) a day of normal use | Background self-review lands in `sb-proposals` too; the journal no longer shows `Refusing background curator patch` |
 
 Timings: `journalctl -u 'second-brain-stt@*' -b -o short-precise` (start/stop per request). Record each
-request's audio length, engine, device and wall time.
+request's audio length, engine, device and wall time. For D, also split out the language detection
+(Whisper turbo load + detect, logged by the service) from Parakeet: if detection dominates a short
+voice note, report it to the owner before changing anything (a smaller detector confuses Creole and
+French).
 
 **Step 6: Decide Parakeet's device** from A/B timings and report to the owner. Moving it to the card
 is a separate plan (CUDA `onnxruntime` from the pinned nixpkgs, fp32 model files).
@@ -2103,3 +2219,17 @@ $S/sb-commit.sh "docs: local transcription as run" \
 - **Hermes ignores the command STT provider** (voice notes still use faster-whisper `small`): check
   `stt.provider` in the live `config.yaml` (Hermes deep-merges settings into the existing file), and
   `hermes doctor` / the gateway log for "No STT provider".
+
+## Known limits (accepted)
+
+- **The proposal hook guards `skill_manage` only.** Hermes' background review can only use
+  `skill_manage`, so self-improvement is fully covered. The main agent could still write
+  `~/.hermes/skills/` with `write_file` or the terminal (it is under `HERMES_WRITE_SAFE_ROOT`), and
+  could edit `proposals.jsonl` itself. Closing that means making those paths read-only in the gateway
+  unit; first check Hermes doesn't need to write its skills directory at startup.
+- **Hermes' hook dispatch fails open on its own errors** (`model_tools._pre_dispatch_guards` logs and
+  continues). `fail_closed` covers our script failing or timing out, not a bug in Hermes' dispatcher.
+- **Two Whisper requests at once** (the socket allows two connections) can run out of the card's
+  5 GB next to Ollama; the second falls back to the CPU.
+- **The garbage check is a heuristic.** A real but very sparse or repetitive video (a counting drill)
+  could be refused; the thresholds are deliberately loose and calibrated in Task 1 Step 0.
