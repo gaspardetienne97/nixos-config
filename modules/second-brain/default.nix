@@ -7,6 +7,7 @@
     ./vault.nix
     ./hermes.nix
     ./nextcloud-vault.nix
+    ./stt.nix
   ];
 
   options.modules.secondBrain = {

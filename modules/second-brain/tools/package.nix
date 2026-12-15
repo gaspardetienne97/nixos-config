@@ -10,6 +10,9 @@
   # SB_* defaults baked into the wrappers: Hermes strips most of the
   # environment from terminal children, so the wrapper delivers them.
   settings ? { },
+  # The transcription engines (faster-whisper, onnx-asr) for sb-stt-serve;
+  # only the server's build (stt.nix) sets it.
+  withStt ? false,
 }:
 python3Packages.buildPythonApplication {
   pname = "second-brain-tools";
@@ -25,17 +28,29 @@ python3Packages.buildPythonApplication {
   };
 
   build-system = [ python3Packages.setuptools ];
-  dependencies = with python3Packages; [
-    requests
-    trafilatura
-    readability-lxml
-    lxml-html-clean
-    pymupdf
-    faster-whisper
-    pyyaml
-    youtube-transcript-api
+  dependencies =
+    with python3Packages;
+    [
+      requests
+      trafilatura
+      readability-lxml
+      lxml-html-clean
+      pymupdf
+      pyyaml
+      youtube-transcript-api
+    ]
+    ++ lib.optionals withStt [
+      faster-whisper
+      onnx-asr
+      numpy
+    ];
+  pythonImportsCheck = [
+    "second_brain.cli"
+  ]
+  ++ lib.optionals withStt [
+    "faster_whisper"
+    "onnx_asr"
   ];
-  pythonImportsCheck = [ "second_brain.cli" ];
   nativeCheckInputs = [
     python3Packages.pytestCheckHook
     git
