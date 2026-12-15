@@ -25,6 +25,15 @@ PARAKEET_LANGS = frozenset(
     "bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro sk sl es sv ru uk".split()
 )
 
+# faster-whisper 1.2.1's tokenizer._LANGUAGE_CODES: transcribe() raises ValueError for any
+# other code, and YouTube lists some ("iw", "nb", "fil", "und", "zxx").
+WHISPER_LANGS = frozenset(
+    "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw"
+    " he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt"
+    " my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl"
+    " tr tt uk ur uz vi yi yo zh yue".split()
+)
+
 # Deliberately low: a guitar lesson that is mostly playing is still worth a note.
 # This only catches near-silence passed off as a transcript. (Task 1 Step 0 calibrates.)
 MIN_WORDS_PER_MINUTE = 5

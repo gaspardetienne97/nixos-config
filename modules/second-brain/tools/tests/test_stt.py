@@ -72,3 +72,8 @@ def test_short_audio_is_not_judged_by_words_per_minute():
 
 def test_mostly_repeated_text_is_unusable():
     assert stt.unusable(_cues("ou pa ka di sa " * 100), seconds=120) == "mostly repeated text"
+
+
+def test_whisper_languages_are_faster_whispers_and_cover_parakeets():
+    assert len(stt.WHISPER_LANGS) == 100 and {"haw", "yue", "jw", "he", "ht"} <= stt.WHISPER_LANGS
+    assert stt.PARAKEET_LANGS <= stt.WHISPER_LANGS and not {"iw", "nb", "fil", "und", "zxx"} & stt.WHISPER_LANGS

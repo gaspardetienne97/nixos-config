@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 import sys
 import types
 import wave
@@ -34,10 +35,11 @@ class FakeEngines:
 
 @pytest.fixture
 def fake_wav(monkeypatch):
-    """Replace ffmpeg: write a silent 16 kHz mono WAV of `seconds` length."""
+    """Replace ffmpeg: write a silent 16 kHz mono WAV of `seconds` length, cut at
+    max_seconds + 1 like the real one's -t."""
     state = {"seconds": 90.0, "fail": None}
 
-    def to_wav(src, dst):
+    def to_wav(src, dst, max_seconds):
         if state["fail"]:
             raise stt_server.Failure("bad_audio", state["fail"])
         assert Path(src).read_bytes() == b"AUDIO"
@@ -45,7 +47,7 @@ def fake_wav(monkeypatch):
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(16000)
-            w.writeframes(b"\0\0" * int(16000 * state["seconds"]))
+            w.writeframes(b"\0\0" * int(16000 * min(state["seconds"], max_seconds + 1)))
 
     monkeypatch.setattr(stt_server, "_to_wav", to_wav)
     return state
@@ -94,6 +96,20 @@ def test_a_wrong_hint_is_retried_with_detection(fake_wav):
     assert got["ok"] and got["language"] == "ht"
 
 
+def test_an_unknown_hint_is_ignored(fake_wav):
+    # YouTube's "iw" (Hebrew's old code) would make Whisper raise.
+    e = FakeEngines(detected="he")
+    got = _serve(e, language="iw")
+    assert e.calls == ["detect", ("whisper", "he")] and got["language"] == "he"
+
+
+def test_a_wrong_hint_between_parakeet_languages_is_not_retried(fake_wav):
+    # Parakeet takes no language: a second run would see the same input.
+    e = FakeEngines(detected="de", parakeet=LOOP)
+    got = _serve(e, language="pt")
+    assert e.calls == ["parakeet", "detect"] and got["error"] == "unusable"
+
+
 def test_garbage_is_refused(fake_wav):
     got = _serve(FakeEngines(detected="ht", whisper=LOOP))
     assert got == {"ok": False, "error": "unusable", "detail": "mostly repeated text"}
@@ -109,14 +125,16 @@ def test_too_long_is_refused_before_transcribing(fake_wav):
     fake_wav["seconds"] = 120.0
     e = FakeEngines()
     got = _serve(e, max_seconds=60)
-    assert got["error"] == "too_long" and "2 min is over the 1-min cap" in got["detail"]
+    assert got == {"ok": False, "error": "too_long", "detail": "audio is over the 1-min cap"}
     assert e.calls == []
 
 
 @pytest.mark.parametrize(
     ("header", "audio", "words"),
-    [(b"", b"", "missing header"), (b"not json\n", b"AUDIO", "unreadable header"),
-     (stt.encode_header(None, 60), b"", "no audio")],
+    [(b"", b"", "missing header line"), (b'{"v": 1', b"", "missing header line"),
+     (b"x" * stt.MAX_HEADER_BYTES, b"AUDIO", "header line too long"),
+     (b"not json\n", b"AUDIO", "unreadable header"), (stt.encode_header(None, 60), b"", "no audio")],
+    ids=["empty", "unfinished", "overlong", "not-json", "no-audio"],
 )
 def test_bad_requests(fake_wav, header, audio, words):
     got = _serve(FakeEngines(), header=header, audio=audio)
@@ -138,6 +156,42 @@ def test_crash_is_one_json_line(fake_wav):
     assert got == {"ok": False, "error": "internal", "detail": "RuntimeError: boom"}
 
 
+def test_a_crash_with_an_unencodable_message_is_one_json_line(fake_wav):
+    class Broken(FakeEngines):
+        def parakeet(self, wav):
+            raise RuntimeError("bad \udcff byte")
+
+    got = _serve(Broken())
+    assert got["error"] == "internal" and got["detail"] == "RuntimeError: bad \udcff byte"
+
+
+def _ffmpeg_as(monkeypatch, script):
+    """Run `script` (Python) in ffmpeg's place; return the ffmpeg command it replaced."""
+    seen = []
+    real_run = subprocess.run
+
+    def run(cmd, **kw):
+        seen.append(cmd)
+        return real_run([sys.executable, "-c", script], **kw)
+
+    monkeypatch.setattr(stt_server.subprocess, "run", run)
+    return seen
+
+
+def test_ffmpeg_output_is_cut_just_past_the_cap(monkeypatch, tmp_path):
+    seen = _ffmpeg_as(monkeypatch, "pass")
+    stt_server._to_wav(tmp_path / "audio", tmp_path / "audio.wav", 2700)
+    cmd = seen[0]
+    assert cmd[cmd.index("-t") + 1] == "2701" and cmd.index("-i") < cmd.index("-t") < len(cmd) - 1
+
+
+def test_undecodable_ffmpeg_errors_are_bad_audio(monkeypatch, tmp_path):
+    _ffmpeg_as(monkeypatch, "import sys; sys.stderr.buffer.write(b'bad \\xff data\\n'); sys.exit(1)")
+    with pytest.raises(stt_server.Failure) as err:
+        stt_server._to_wav(tmp_path / "audio", tmp_path / "audio.wav", 60)
+    assert err.value.error == "bad_audio" and err.value.detail == "bad \ufffd data"
+
+
 def test_audio_over_the_byte_limit(fake_wav, monkeypatch):
     monkeypatch.setattr(stt_server, "MAX_AUDIO_BYTES", 3)
     got = _serve(FakeEngines())
@@ -151,8 +205,12 @@ def server_cfg(tmp_path):
     )
 
 
-def _fake_faster_whisper(monkeypatch, fail_on_cuda=None):
-    made = []
+class Made(list):
+    """The models made, and (as .detected) what detect_language saw."""
+
+
+def _fake_faster_whisper(monkeypatch, fail_on_cuda=None, speech=True):
+    made, detected = Made(), []
 
     class WhisperModel:
         def __init__(self, path, device, compute_type):
@@ -161,7 +219,8 @@ def _fake_faster_whisper(monkeypatch, fail_on_cuda=None):
                 raise RuntimeError("CUDA driver version is insufficient")
             self.device = device
 
-        def detect_language(self, audio):
+        def detect_language(self, audio, vad_filter=False):
+            detected.append((len(audio), vad_filter))
             return "ht", 0.9, [("ht", 0.9)]
 
         def transcribe(self, path, language=None, vad_filter=False):
@@ -175,11 +234,16 @@ def _fake_faster_whisper(monkeypatch, fail_on_cuda=None):
 
             return segments(), types.SimpleNamespace(language=language or "ht")
 
+    # One "sample" per second (SAMPLE_RATE is patched to 1), 20 minutes of them.
+    monkeypatch.setattr(stt_server, "SAMPLE_RATE", 1)
     monkeypatch.setitem(
         sys.modules,
         "faster_whisper",
-        types.SimpleNamespace(WhisperModel=WhisperModel, decode_audio=lambda path, sampling_rate: list(range(10))),
+        types.SimpleNamespace(WhisperModel=WhisperModel, decode_audio=lambda path, sampling_rate: list(range(1200))),
     )
+    timestamps = [{"start": 0, "end": 5}] if speech else []
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", types.SimpleNamespace(get_speech_timestamps=lambda audio: timestamps))
+    made.detected = detected
     return made
 
 
@@ -198,9 +262,16 @@ def test_whisper_falls_back_to_the_cpu(monkeypatch, server_cfg, tmp_path, when):
     assert made[-1] == (str(server_cfg.whisper_dir), "cpu", "int8")
 
 
-def test_detect_language_uses_the_first_30_seconds(monkeypatch, server_cfg, tmp_path):
-    _fake_faster_whisper(monkeypatch)
+def test_detect_language_uses_speech_in_the_first_10_minutes(monkeypatch, server_cfg, tmp_path):
+    made = _fake_faster_whisper(monkeypatch)
     assert stt_server.RealEngines(server_cfg).detect_language(tmp_path / "a.wav") == "ht"
+    assert made.detected == [(600, True)]
+
+
+def test_detect_language_without_speech_uses_the_first_30_seconds(monkeypatch, server_cfg, tmp_path):
+    made = _fake_faster_whisper(monkeypatch, speech=False)
+    assert stt_server.RealEngines(server_cfg).detect_language(tmp_path / "a.wav") == "ht"
+    assert made.detected == [(30, False)]
 
 
 def test_parakeet_uses_int8_on_the_cpu_with_vad(monkeypatch, server_cfg, tmp_path):

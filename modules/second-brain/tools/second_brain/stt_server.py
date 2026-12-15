@@ -64,12 +64,15 @@ def _run(wav: Path, language: str, engines: Engines) -> Result:
 
 
 def route(wav: Path, seconds: float, hint: str | None, engines: Engines) -> Result:
+    if hint not in stt.PARAKEET_LANGS and hint not in stt.WHISPER_LANGS:
+        hint = None  # a code neither engine knows: Whisper would raise on it, so detect
     result = _run(wav, hint or engines.detect_language(wav), engines)
     reason = stt.unusable(result.cues, seconds)
     if reason and hint:
         # A wrong listed language (YouTube metadata) garbles Parakeet: detect and retry once.
         detected = engines.detect_language(wav)
-        if detected != hint:
+        # Parakeet takes no language: between two of its languages a retry is the same run.
+        if detected != hint and not {hint, detected} <= stt.PARAKEET_LANGS:
             result = _run(wav, detected, engines)
             reason = stt.unusable(result.cues, seconds)
     if reason:
@@ -88,11 +91,15 @@ def _copy_limited(inp: BinaryIO, dst: Path, limit: int) -> int:
     return n
 
 
-def _to_wav(src: Path, dst: Path) -> None:
+def _to_wav(src: Path, dst: Path, max_seconds: int) -> None:
+    # -t: a 10-hour input stops one second past the cap (still too_long) instead of
+    # filling the disk with WAV first.
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(src),
+           "-t", str(max_seconds + 1),
            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", str(dst)]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=FFMPEG_TIMEOUT)
+        # errors="replace": ffmpeg quotes file metadata, which need not be UTF-8.
+        res = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=FFMPEG_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise Failure("bad_audio", "ffmpeg took too long") from None
     if res.returncode != 0:
@@ -108,7 +115,8 @@ def _seconds(wav: Path) -> float:
 def _handle(inp: BinaryIO, make_engines: Callable[[], Engines]) -> dict:
     line = inp.readline(stt.MAX_HEADER_BYTES)
     if not line.endswith(b"\n"):
-        raise Failure("bad_request", "missing header line")
+        too_long = len(line) == stt.MAX_HEADER_BYTES
+        raise Failure("bad_request", "header line too long" if too_long else "missing header line")
     try:
         header = stt.decode_header(line)
     except ValueError as err:
@@ -117,12 +125,11 @@ def _handle(inp: BinaryIO, make_engines: Callable[[], Engines]) -> dict:
         raw, wav = Path(d) / "audio", Path(d) / "audio.wav"
         if _copy_limited(inp, raw, MAX_AUDIO_BYTES) == 0:
             raise Failure("bad_request", "no audio")
-        _to_wav(raw, wav)
+        _to_wav(raw, wav, header.max_seconds)
         seconds = _seconds(wav)
         if seconds > header.max_seconds:
-            raise Failure(
-                "too_long", f"{seconds / 60:.0f} min is over the {header.max_seconds / 60:.0f}-min cap"
-            )
+            # No length in the detail: ffmpeg stopped at the cap, the real one is unknown.
+            raise Failure("too_long", f"audio is over the {header.max_seconds / 60:.0f}-min cap")
         result = route(wav, seconds, header.language, make_engines())
     return {
         "ok": True,
@@ -143,11 +150,15 @@ def serve(inp: BinaryIO, out: BinaryIO, make_engines: Callable[[], Engines]) -> 
     except Exception as err:  # noqa: BLE001  (the contract: one JSON line, whatever happens)
         traceback.print_exc(file=sys.stderr)
         reply = {"ok": False, "error": "internal", "detail": f"{type(err).__name__}: {err}"}
-    out.write((json.dumps(reply, ensure_ascii=False) + "\n").encode())
+    # ASCII: a lone surrogate (from an undecodable path or message) can't fail the encode.
+    out.write((json.dumps(reply) + "\n").encode())
     out.flush()
 
 
-DETECT_SECONDS = 30
+# Detection looks at the first 30 s of speech within this much audio (decoded whole, so
+# bounded): a video that opens with a minute of music is detected from its talking.
+DETECT_WINDOW_SECONDS = 600
+WHISPER_WINDOW_SECONDS = 30
 SAMPLE_RATE = 16000
 CPU = ["CPUExecutionProvider"]
 
@@ -201,10 +212,20 @@ class RealEngines:
 
     def detect_language(self, wav: Path) -> str:
         from faster_whisper import decode_audio
+        from faster_whisper.vad import get_speech_timestamps
 
         started = time.monotonic()
-        audio = decode_audio(str(wav), sampling_rate=SAMPLE_RATE)[: DETECT_SECONDS * SAMPLE_RATE]
-        language, _prob, _all = self._with_whisper(lambda m: m.detect_language(audio=audio))
+        audio = decode_audio(str(wav), sampling_rate=SAMPLE_RATE)[: DETECT_WINDOW_SECONDS * SAMPLE_RATE]
+        speech = bool(get_speech_timestamps(audio))
+
+        def detect(model):
+            if speech:
+                return model.detect_language(audio=audio, vad_filter=True)
+            # With no speech at all, faster-whisper's VAD path detects on an empty clip (a
+            # guess from padding, no error): use the opening instead, as before VAD.
+            return model.detect_language(audio=audio[: WHISPER_WINDOW_SECONDS * SAMPLE_RATE])
+
+        language, _prob, _all = self._with_whisper(detect)
         # The journal line Task 13 times voice notes by (model load included).
         print(f"sb-stt: detected {language} in {time.monotonic() - started:.1f} s on {self._device}", file=sys.stderr)
         return language
@@ -231,4 +252,8 @@ class RealEngines:
 def main() -> None:
     """sb-stt-serve: the connection is stdin/stdout (StandardInput=socket)."""
     cfg = ServerConfig.from_env()
-    serve(sys.stdin.buffer, sys.stdout.buffer, lambda: RealEngines(cfg))
+    # The reply gets a private copy of the socket; fd 1 becomes stderr, so anything native
+    # code (CUDA, cuDNN) prints to stdout lands in the journal instead of the reply.
+    with os.fdopen(os.dup(1), "wb") as reply:
+        os.dup2(2, 1)
+        serve(sys.stdin.buffer, reply, lambda: RealEngines(cfg))
