@@ -45,6 +45,7 @@ let
     # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
     # PostgreSQL, Avahi, CUPS), which no IP filter covers; `-` tolerates the
     # ones not running.
+    # /run/second-brain/stt.sock stays reachable: voice notes and videos.
     InaccessiblePaths = [
       "-/run/tailscale"
       "-/run/postgresql"
@@ -60,12 +61,11 @@ let
       # Where the gateway caches Telegram attachments (doc_<hex>_<name>), with
       # HERMES_HOME=<stateDir>/.hermes: the only local files vault-extract reads.
       SB_DOCUMENT_DIR = "${hermesHome}/cache/documents";
-      # Downloaded (~480 MB) on first use into <state>/whisper-models,
-      # separate from Hermes' own voice-note STT cache.
-      SB_WHISPER_MODEL = "small";
-      # CPU-only: `small`/int8 runs near real time, so cap at 45 min of
-      # caption-less audio (memory ~1 GB at the cap).
+      # Cap on audio sent to the transcription service (45 min).
       SB_WHISPER_MAX_SECONDS = "2700";
+      SB_STT_SOCKET = "/run/second-brain/stt.sock";
+      # 52 min: see the timeout comment in stt.nix.
+      SB_STT_TIMEOUT = "3120";
     };
   };
 in
@@ -161,10 +161,38 @@ in
         # of the sandboxed gateway.
         cron.require_restart_safe_scope = false;
 
+        # Voice notes go through the same local service as videos (Parakeet,
+        # Whisper on the P2000 for other languages). No {language}: Hermes
+        # defaults it to "en", which would force Parakeet.
+        # If sb-transcribe fails (service down), Hermes falls back to its own
+        # CPU Whisper (stt.local); final refusals (unusable, too long) exit 0
+        # with a note, so they don't fall back.
         stt = {
-          provider = "local";
+          provider = "local-asr";
+          providers.local-asr = {
+            type = "command";
+            command = "${tools}/bin/sb-transcribe {input_path} --out {output_path}";
+            format = "txt";
+            # Hermes' command timeout only resets on output, and sb-transcribe
+            # prints nothing until done: 3300 s sits just above the client's
+            # SB_STT_TIMEOUT (3120 s), so the client's error wins.
+            timeout = 3300;
+          };
           local.model = "small";
         };
+
+        # Hermes' self-edits to skills become proposals for review
+        # (sb-proposals) instead of changes. fail_closed: a broken hook blocks.
+        hooks.pre_tool_call = [
+          {
+            matcher = "skill_manage";
+            command = "${tools}/bin/sb-propose-hook";
+            timeout = 10;
+            fail_closed = true;
+          }
+        ];
+        # The command is ours (Nix), not the agent's: no first-use prompt.
+        hooks_auto_accept = true;
 
         auxiliary.title_generation.model_upgrade_enabled = false;
       };
@@ -210,6 +238,37 @@ in
           stateDir
           cfg.vaultDir
         ];
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+      };
+    };
+
+    # The weekly proposals reminder: the script under $HERMES_HOME/scripts
+    # (where `--script` must point) and the job, created once. The gateway
+    # runs it; `--no-agent` delivers the script's stdout verbatim (empty:
+    # nothing sent).
+    systemd.services.second-brain-cron = {
+      description = "Second-brain Hermes cron jobs";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "hermes-agent.service" ];
+      requires = [ "hermes-agent.service" ];
+      environment.HERMES_HOME = hermesHome;
+      path = [ hcfg.package ];
+      script = ''
+        install -D -m 0755 ${pkgs.writeShellScript "proposals-reminder.sh" ''
+          exec ${tools}/bin/sb-proposals reminder
+        ''} "$HERMES_HOME/scripts/proposals-reminder.sh"
+        if ! hermes cron list --all | grep -q 'sb-proposals'; then
+          hermes cron create '0 9 * * 6' --name sb-proposals --no-agent \
+            --script proposals-reminder.sh --deliver telegram
+        fi
+      '';
+      serviceConfig = sandbox // {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = hcfg.user;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ hcfg.stateDir ];
         PrivateTmp = true;
         NoNewPrivileges = true;
       };
@@ -266,15 +325,12 @@ in
     };
 
     # OAuth tokens, Telegram state, sessions DB, vault history, raw texts.
-    # The Whisper models and Hermes' own caches download again on demand.
+    # Hermes' own caches download again on demand.
     services.restic.backups =
       let
         stateBackup = {
           paths = [ hcfg.stateDir ];
-          exclude = [
-            "${stateDir}/whisper-models"
-            "${hcfg.stateDir}/.cache"
-          ];
+          exclude = [ "${hcfg.stateDir}/.cache" ];
         };
       in
       lib.mkIf config.modules.backup.enable {
