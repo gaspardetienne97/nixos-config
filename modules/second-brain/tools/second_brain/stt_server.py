@@ -10,9 +10,11 @@ large-v3-turbo (the P2000, or the CPU when CUDA fails).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import wave
 from collections.abc import Callable
@@ -143,3 +145,90 @@ def serve(inp: BinaryIO, out: BinaryIO, make_engines: Callable[[], Engines]) -> 
         reply = {"ok": False, "error": "internal", "detail": f"{type(err).__name__}: {err}"}
     out.write((json.dumps(reply, ensure_ascii=False) + "\n").encode())
     out.flush()
+
+
+DETECT_SECONDS = 30
+SAMPLE_RATE = 16000
+CPU = ["CPUExecutionProvider"]
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    parakeet_dir: Path
+    vad_dir: Path
+    whisper_dir: Path
+
+    @classmethod
+    def from_env(cls) -> ServerConfig:
+        env = os.environ
+        return cls(Path(env["SB_STT_PARAKEET_DIR"]), Path(env["SB_STT_VAD_DIR"]), Path(env["SB_STT_WHISPER_DIR"]))
+
+
+class RealEngines:
+    """Models load on first use. A request with a Parakeet-language hint never touches the
+    card; one without a hint (every voice note) loads Whisper turbo to detect the language.
+    That costs a few seconds per voice note, and is kept on purpose: small Whisper models
+    confuse Haitian Creole with French. Task 13 measures it."""
+
+    def __init__(self, cfg: ServerConfig):
+        self.cfg = cfg
+        self._whisper = None
+        self._device = ""
+
+    def _load_whisper(self, device: str) -> None:
+        from faster_whisper import WhisperModel
+
+        # int8 weights, fp32 compute: Pascal runs fp16 at 1/64 speed.
+        compute = "int8_float32" if device == "cuda" else "int8"
+        self._whisper = WhisperModel(str(self.cfg.whisper_dir), device=device, compute_type=compute)
+        self._device = device
+
+    def _with_whisper(self, fn):
+        if self._whisper is None:
+            try:
+                self._load_whisper("cuda")
+            except (RuntimeError, ValueError, OSError) as err:
+                print(f"sb-stt: CUDA unavailable ({err}); Whisper on the CPU", file=sys.stderr)
+                self._load_whisper("cpu")
+        try:
+            return fn(self._whisper)
+        except RuntimeError as err:
+            if self._device != "cuda":
+                raise
+            print(f"sb-stt: CUDA failed ({err}); retrying on the CPU", file=sys.stderr)
+            self._load_whisper("cpu")
+            return fn(self._whisper)
+
+    def detect_language(self, wav: Path) -> str:
+        from faster_whisper import decode_audio
+
+        started = time.monotonic()
+        audio = decode_audio(str(wav), sampling_rate=SAMPLE_RATE)[: DETECT_SECONDS * SAMPLE_RATE]
+        language, _prob, _all = self._with_whisper(lambda m: m.detect_language(audio=audio))
+        # The journal line Task 13 times voice notes by (model load included).
+        print(f"sb-stt: detected {language} in {time.monotonic() - started:.1f} s on {self._device}", file=sys.stderr)
+        return language
+
+    def whisper(self, wav: Path, language: str | None) -> tuple[list[Cue], str, str]:
+        def run(model):
+            # Whisper's defaults stay: previous text as context, full temperature
+            # fallback; prompt_reset_on_temperature drops the context where it loops.
+            segments, info = model.transcribe(str(wav), language=language, vad_filter=True)
+            # Consumed here, inside _with_whisper: CUDA errors surface while decoding.
+            return [Cue(s.start, s.text.strip()) for s in segments if s.text.strip()], info.language
+
+        cues, got = self._with_whisper(run)
+        return cues, got, self._device
+
+    def parakeet(self, wav: Path) -> list[Cue]:
+        import onnx_asr
+
+        model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", self.cfg.parakeet_dir, quantization="int8", providers=CPU)
+        vad = onnx_asr.load_vad("silero", self.cfg.vad_dir, providers=CPU)
+        return [Cue(s.start, s.text.strip()) for s in model.with_vad(vad).recognize(str(wav)) if s.text.strip()]
+
+
+def main() -> None:
+    """sb-stt-serve: the connection is stdin/stdout (StandardInput=socket)."""
+    cfg = ServerConfig.from_env()
+    serve(sys.stdin.buffer, sys.stdout.buffer, lambda: RealEngines(cfg))

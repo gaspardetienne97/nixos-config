@@ -1,5 +1,7 @@
 import io
 import json
+import sys
+import types
 import wave
 from pathlib import Path
 
@@ -140,3 +142,92 @@ def test_audio_over_the_byte_limit(fake_wav, monkeypatch):
     monkeypatch.setattr(stt_server, "MAX_AUDIO_BYTES", 3)
     got = _serve(FakeEngines())
     assert got["error"] == "bad_request" and "over 0 MB" in got["detail"]
+
+
+@pytest.fixture
+def server_cfg(tmp_path):
+    return stt_server.ServerConfig(
+        parakeet_dir=tmp_path / "parakeet", vad_dir=tmp_path / "vad", whisper_dir=tmp_path / "whisper"
+    )
+
+
+def _fake_faster_whisper(monkeypatch, fail_on_cuda=None):
+    made = []
+
+    class WhisperModel:
+        def __init__(self, path, device, compute_type):
+            made.append((path, device, compute_type))
+            if device == "cuda" and fail_on_cuda == "load":
+                raise RuntimeError("CUDA driver version is insufficient")
+            self.device = device
+
+        def detect_language(self, audio):
+            return "ht", 0.9, [("ht", 0.9)]
+
+        def transcribe(self, path, language=None, vad_filter=False):
+            assert vad_filter is True
+
+            def segments():
+                if self.device == "cuda" and fail_on_cuda == "run":
+                    raise RuntimeError("CUDA failed with error out of memory")
+                yield types.SimpleNamespace(start=0.0, text=" bonjou ")
+                yield types.SimpleNamespace(start=2.5, text="  ")
+
+            return segments(), types.SimpleNamespace(language=language or "ht")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "faster_whisper",
+        types.SimpleNamespace(WhisperModel=WhisperModel, decode_audio=lambda path, sampling_rate: list(range(10))),
+    )
+    return made
+
+
+def test_whisper_runs_on_the_card(monkeypatch, server_cfg, tmp_path):
+    made = _fake_faster_whisper(monkeypatch)
+    e = stt_server.RealEngines(server_cfg)
+    assert e.whisper(tmp_path / "a.wav", "ht") == ([Cue(0.0, "bonjou")], "ht", "cuda")
+    assert made == [(str(server_cfg.whisper_dir), "cuda", "int8_float32")]
+
+
+@pytest.mark.parametrize("when", ["load", "run"])
+def test_whisper_falls_back_to_the_cpu(monkeypatch, server_cfg, tmp_path, when):
+    made = _fake_faster_whisper(monkeypatch, fail_on_cuda=when)
+    e = stt_server.RealEngines(server_cfg)
+    assert e.whisper(tmp_path / "a.wav", None) == ([Cue(0.0, "bonjou")], "ht", "cpu")
+    assert made[-1] == (str(server_cfg.whisper_dir), "cpu", "int8")
+
+
+def test_detect_language_uses_the_first_30_seconds(monkeypatch, server_cfg, tmp_path):
+    _fake_faster_whisper(monkeypatch)
+    assert stt_server.RealEngines(server_cfg).detect_language(tmp_path / "a.wav") == "ht"
+
+
+def test_parakeet_uses_int8_on_the_cpu_with_vad(monkeypatch, server_cfg, tmp_path):
+    loaded = []
+
+    class Model:
+        def with_vad(self, vad):
+            assert vad == "VAD"
+            return self
+
+        def recognize(self, path):
+            assert path == str(tmp_path / "a.wav")
+            return iter([types.SimpleNamespace(start=1.0, end=2.0, text=" hello "),
+                         types.SimpleNamespace(start=3.0, end=3.5, text=" ")])
+
+    def load_model(name, path, quantization=None, providers=None):
+        loaded.append((name, path, quantization, providers))
+        return Model()
+
+    def load_vad(name, path, providers=None):
+        loaded.append((name, path, providers))
+        return "VAD"
+
+    monkeypatch.setitem(sys.modules, "onnx_asr", types.SimpleNamespace(load_model=load_model, load_vad=load_vad))
+    got = stt_server.RealEngines(server_cfg).parakeet(tmp_path / "a.wav")
+    assert got == [Cue(1.0, "hello")]
+    assert loaded == [
+        ("nemo-parakeet-tdt-0.6b-v3", server_cfg.parakeet_dir, "int8", ["CPUExecutionProvider"]),
+        ("silero", server_cfg.vad_dir, ["CPUExecutionProvider"]),
+    ]
