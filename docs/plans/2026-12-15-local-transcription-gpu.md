@@ -2233,3 +2233,47 @@ $S/sb-commit.sh "docs: local transcription as run" \
   5 GB next to Ollama; the second falls back to the CPU.
 - **The garbage check is a heuristic.** A real but very sparse or repetitive video (a counting drill)
   could be refused; the thresholds are deliberately loose and calibrated in Task 1 Step 0.
+
+## As built (2026-12-15, before deploy)
+
+Commits on `second-brain-v2`: 52d07f0 … 8d0a96f. 486 tests pass (also inside the Nix build). The
+server built on the pinned nixpkgs (C++ ctranslate2 with CUDA 12.9, sm_61) and passed an offline CPU smoke
+test under `unshare -rn`: Parakeet for English, Whisper turbo falling back to the CPU (no driver yet).
+
+Changes from the plan, all from reviews against the real code:
+
+- **Pin:** nixpkgs `0bb82723` (the flake's root input is `nixpkgs_8`; `.nodes.nixpkgs` is another input's).
+- **No cuDNN:** cuDNN ≥ 9.12 needs sm_75, and ctranslate2 ≥ 4.5 dropped cuDNN 8. ctranslate2 ≥ 4.6.3
+  runs Conv1D without it (im2col + GEMM).
+- **Whisper model repo** moved: `mobiuslabsgmbh/…` redirects to `dropbox-dash/faster-whisper-large-v3-turbo`.
+- **Routing:** a hint neither engine knows (`iw`, `fil`, `nb`, `und`…) is ignored, so detection runs
+  (Whisper raises on unknown codes). The garbage retry is skipped when the hint and the detected
+  language are both Parakeet languages (same run twice).
+- **Detection** uses faster-whisper's VAD within the first 10 min (a video opening with music is
+  detected from its speech); with no speech at all, the first 30 s without VAD.
+- **Server hardening:** ffmpeg stops at the cap + 1 s (`-t`); the reply is ASCII JSON; the reply goes
+  to a private copy of fd 1 and fd 1 points at the journal (native code printing to stdout can't
+  corrupt it). `too_long` reads "audio is over the N-min cap".
+- **Client:** an early refusal (the server replies and closes while we still send) is read and
+  reported, not "Broken pipe". Final refusals (`unusable`, `too_long`) raise `stt_client.Refused`.
+- **Proposals hook:** Hermes calls `skill_manage` as `{"operations": [...]}` and the tool has no read
+  actions, so the hook records and blocks **every** `skill_manage` call, whatever its shape (skill and
+  action are read from `operations[*]` for display). A crash in the hook prints a block directive and
+  exits 2: Hermes fails open on exit 1 even with `fail_closed`. The log skips torn lines, ids are
+  max + 1, `sb-proposals` refuses to run as another user than the state directory's owner, and a repeat
+  of a decided proposal says so.
+- **Voice notes:** `sb-transcribe` writes `[Voice note not transcribed: <reason>]` and exits 0 for final
+  refusals, because on a non-zero exit Hermes re-transcribes with its own CPU Whisper (`stt.local`, kept
+  as the fallback when the service is down). STT command timeout 3300 s (Hermes' timeout only resets on
+  output). The capture skill says what to do with that note.
+- **Ollama:** no `GGML_VK_VISIBLE_DEVICES`: Mesa lists the boot-VGA iGPU as device 0, and Ollama
+  already skips Vulkan iGPUs.
+- **Units:** `CollectMode=inactive-or-failed`; the cron oneshot has no network and lists jobs before
+  grepping (a failed list can't create a duplicate).
+- **Boot (found in review, not part of this plan):** nixpkgs' 6.18.64 signs modules with per-build keys
+  that only reach the kernel through `rebuildImage`; with `module.sig_enforce=1` and
+  `lockdown=integrity` the stock image refuses every module (dm_crypt, nvme), so every boot entry
+  (gens 238-242) was unbootable. Both parameters are dropped (they were inert on 6.18.33). Re-enabling
+  them needs a re-imaged kernel carrying the certificates, NVIDIA's included.
+- **Known limit added:** a third concurrent request is dropped by systemd (`MaxConnections=2`); the
+  client reports "service failed" or "stopped without a reply".

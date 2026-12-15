@@ -1,6 +1,6 @@
 # Local transcription on the P2000, and Hermes self-improvement as proposals
 
-Date: 2026-12-15. Status: design approved, plan next.
+Date: 2026-12-15. Status: built; deploy pending. Changes from review: see the plan's "As built".
 
 ## Why
 
@@ -49,8 +49,8 @@ lost. The owner wants them kept for periodic review instead.
 **Ollama** (`modules/system/ollama.nix`):
 
 - `services.ollama.package = pkgs.ollama-vulkan` (confirmed in cache.nixos.org).
-- Pin the P2000 with `GGML_VK_VISIBLE_DEVICES`: the Intel iGPU also exposes
-  Vulkan.
+- No device pin: the Intel iGPU also exposes Vulkan (as device 0), but Ollama
+  skips Vulkan iGPUs and prefers discrete cards.
 - Check the unit's device access and allow the NVIDIA nodes if needed.
 - Update the "CPU-only: the P2000 is on nouveau" comment in
   `modules/knowledge-agent/ollama-models.nix`.
@@ -191,11 +191,12 @@ on stdin, and can block it.
 - The hook runs in Hermes' general tool dispatch (`model_tools`), so the
   background review's calls go through it too (checked in acceptance).
 - `sb-propose-hook` reads the call:
-  - `view` and `list` pass.
-  - `create`, `edit`, `patch`, `delete`, `write_file` and `remove_file` are
-    appended to `/var/lib/hermes/second-brain/proposals.jsonl`. Each record has
-    the time, session, skill, action and the full arguments (the before and
+  - Every `skill_manage` call is a write (reading skills is `skill_view` /
+    `skills_list`), and Hermes sends them as `{"operations": [...]}`. Each call,
+    whatever its shape, is appended to `/var/lib/hermes/second-brain/proposals.jsonl`
+    with the time, session, skill, action and the full arguments (the before and
     after text).
+  - If the hook itself fails, it still blocks (exit 2; Hermes fails open on exit 1).
   - The call is then blocked with "Recorded as proposal #N for the owner's
     review. Not applied; do not retry."
 - This also stops Hermes creating new local skills that apply immediately.
