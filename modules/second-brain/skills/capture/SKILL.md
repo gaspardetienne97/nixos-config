@@ -34,7 +34,9 @@ several links in one message are captured one after another, one commit each.
 - A URL, a PDF or text file → steps 2–6; text sent with it → My take.
 - `undo <hash>` → step 8.
 - "Refresh" or "reformat" a source note (or all of `Sources/`) → step 9.
-- Something to remember (a thought, an idea, a voice-note transcript) → step 7.
+- Something to remember (a thought, an idea, a voice-note transcript) → step 7. A
+  voice note that arrives as `[Voice note not transcribed: …]` is not a capture: tell the owner
+  why, plainly, and save nothing.
 - A question, a request or chat → not a capture; answer normally.
 
 ## 2. Extract

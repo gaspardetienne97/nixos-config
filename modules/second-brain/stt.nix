@@ -134,6 +134,9 @@ in
 
     systemd.services."second-brain-stt@" = {
       description = "Second-brain transcription (one request)";
+      # Instances killed by RuntimeMaxSec or the OOM killer don't pile up in
+      # `systemctl --failed` (the journal keeps their logs).
+      unitConfig.CollectMode = "inactive-or-failed";
       environment = {
         SB_STT_PARAKEET_DIR = "${models.parakeet}";
         SB_STT_VAD_DIR = "${models.vad}";

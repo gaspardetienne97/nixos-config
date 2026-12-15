@@ -39,13 +39,13 @@ in
     };
 
     # Vulkan on the P2000: from the public cache (a CUDA build would need
-    # CUDA 12.x for Pascal, compiled locally). The iGPU also exposes Vulkan,
-    # so pin the NVIDIA device (index checked with `vulkaninfo --summary`).
+    # CUDA 12.x for Pascal, compiled locally). The iGPU also exposes Vulkan, but
+    # no device pin: Mesa lists the boot-VGA iGPU first (index 0), and Ollama
+    # already skips Vulkan iGPUs and prefers discrete cards.
     environment.systemPackages = [ config.services.ollama.package ];
     services.ollama = {
       enable = true;
       package = pkgs.ollama-vulkan;
-      environmentVariables.GGML_VK_VISIBLE_DEVICES = "0";
     };
   };
 }

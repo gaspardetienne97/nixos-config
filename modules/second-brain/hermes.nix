@@ -258,7 +258,10 @@ in
         install -D -m 0755 ${pkgs.writeShellScript "proposals-reminder.sh" ''
           exec ${tools}/bin/sb-proposals reminder
         ''} "$HERMES_HOME/scripts/proposals-reminder.sh"
-        if ! hermes cron list --all | grep -q 'sb-proposals'; then
+        # Listed first (set -e stops here on error) so a failed list never
+        # creates a duplicate job.
+        jobs=$(hermes cron list --all)
+        if ! grep -q 'sb-proposals' <<<"$jobs"; then
           hermes cron create '0 9 * * 6' --name sb-proposals --no-agent \
             --script proposals-reminder.sh --deliver telegram
         fi
@@ -271,6 +274,9 @@ in
         ReadWritePaths = [ hcfg.stateDir ];
         PrivateTmp = true;
         NoNewPrivileges = true;
+        # Only writes Hermes' cron files; no network needed.
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
 
