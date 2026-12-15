@@ -2275,5 +2275,8 @@ Changes from the plan, all from reviews against the real code:
   `lockdown=integrity` the stock image refuses every module (dm_crypt, nvme), so every boot entry
   (gens 238-242) was unbootable. Both parameters are dropped (they were inert on 6.18.33). Re-enabling
   them needs a re-imaged kernel carrying the certificates, NVIDIA's included.
+- **Calibration (Task 1 Step 0, run by the owner):** saved transcripts measure 130-245 wpm and
+  0.93-0.98 distinct trigrams; test 3's garbled Creole one 130 wpm, 0.98. Thresholds kept (5, 0.2):
+  the check catches silence and loops, not fluent garbage; better routing fixes test 3.
 - **Known limit added:** a third concurrent request is dropped by systemd (`MaxConnections=2`); the
   client reports "service failed" or "stopped without a reply".

@@ -34,11 +34,14 @@ WHISPER_LANGS = frozenset(
     " tr tt uk ur uz vi yi yo zh yue".split()
 )
 
+# Calibrated 2026-12-15 on the five saved video transcripts: 130-245 words a minute and
+# 0.93-0.98 distinct word triples. Test 3's garbled Creole one measured 130 and 0.98: fluent
+# garbage passes both checks (the fix for it is routing Creole to Whisper turbo), so these
+# only catch near-silence and loops.
 # Deliberately low: a guitar lesson that is mostly playing is still worth a note.
-# This only catches near-silence passed off as a transcript. (Task 1 Step 0 calibrates.)
 MIN_WORDS_PER_MINUTE = 5
-# Below this share of distinct word triples, the text is a loop (test 3's Creole video).
-# Counting ("one and two and ...") repeats too, so stay well under normal speech (~0.5+).
+# Below this share of distinct word triples, the text is a loop (Whisper's repetition failure).
+# Counting ("one and two and ...") repeats too, so stay far under normal speech.
 MIN_DISTINCT_TRIGRAMS = 0.2
 
 
