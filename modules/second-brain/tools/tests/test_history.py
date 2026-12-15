@@ -433,6 +433,54 @@ def test_undo_conflict_is_reported_and_aborted(cfg):
     assert not (cfg.git_dir / "REVERT_HEAD").exists()
 
 
+def _capture(cfg, name):
+    vault.create(cfg, f"Sources/{name}.md", f"{name}\n")
+    vault.add_line(cfg, "_meta/index.md", f"- [[Sources/{name}]] — summary")
+    vault.add_line(cfg, "_meta/log.md", f"- 2026-12-14 18:00 capture {name}")
+    return history.commit(cfg, f"Capture: {name}")["commit"]
+
+
+def test_undo_of_an_older_capture_drops_only_its_meta_lines(cfg):
+    # Every capture appends to _meta/index.md and _meta/log.md, so a later
+    # capture's lines sit right after an earlier one's: a plain revert conflicts.
+    history.init(cfg)
+    vault.seed_meta(cfg)
+    history.commit(cfg, "Seed", mark=history.SEED)
+    first = _capture(cfg, "First")
+    _capture(cfg, "Second")
+    out = history.undo(cfg, first)
+    assert out["already_undone"] is False
+    assert not (cfg.vault_dir / "Sources/First.md").exists()
+    assert (cfg.vault_dir / "Sources/Second.md").exists()
+    for rel in ("_meta/index.md", "_meta/log.md"):
+        text = (cfg.vault_dir / rel).read_text()
+        assert "First" not in text and "Second" in text
+        assert "<<<<<<<" not in text
+    assert not (cfg.git_dir / "REVERT_HEAD").exists()
+
+
+def test_undo_conflict_outside_meta_is_still_refused(cfg):
+    # The meta fix must not paper over a real conflict in a note.
+    note = cfg.vault_dir / "30-Resources/AI.md"
+    note.parent.mkdir()
+    note.write_text("# AI\n")
+    history.init(cfg)
+    vault.seed_meta(cfg)
+    history.commit(cfg, "Seed", mark=history.SEED)
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "agent line", h)
+    vault.add_line(cfg, "_meta/log.md", "- 2026-12-14 18:00 capture A")
+    sha = history.commit(cfg, "Capture: A")["commit"]
+    _capture(cfg, "Later")
+    note.write_text("# AI\n\n## Learned\n- agent line, edited on the phone\n")
+    with pytest.raises(ToolError) as e:
+        history.undo(cfg, sha)
+    assert e.value.code == CONFLICT
+    assert "capture A" in (cfg.vault_dir / "_meta/log.md").read_text()  # aborted as a whole
+    assert "<<<<<<<" not in (cfg.vault_dir / "_meta/log.md").read_text()
+    assert not (cfg.git_dir / "REVERT_HEAD").exists()
+
+
 def test_undo_first_commits_pending_agent_writes_as_the_agent(cfg):
     (cfg.vault_dir / "Mine.md").write_text("v1\n")
     history.init(cfg)

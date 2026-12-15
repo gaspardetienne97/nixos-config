@@ -419,6 +419,36 @@ def commit(cfg: Config, message: str, mark: str = CAPTURE) -> dict[str, Any]:
     }
 
 
+# Agent-maintained notes that only ever gain lines at the end. Each capture
+# appends to them, so the next capture's lines sit right after this one's and
+# a plain revert of an older capture conflicts there. They are resolved by
+# removing exactly the lines the reverted commit added.
+APPEND_ONLY = ("_meta/index.md", "_meta/log.md")
+
+
+def _resolve_append_only(cfg: Config, full: str) -> bool:
+    """After a conflicted revert: if every conflict is in an APPEND_ONLY note,
+    resolve those and return True; otherwise leave everything for the abort."""
+    unmerged = git(cfg, "diff", "--name-only", "--diff-filter=U").stdout.split("\n")
+    unmerged = [p for p in unmerged if p]
+    if not unmerged or any(p not in APPEND_ONLY for p in unmerged):
+        return False
+    for rel in unmerged:
+        ours = git(cfg, "show", f"HEAD:{rel}").stdout
+        diff = git(cfg, "diff", "--no-color", "-U0", f"{full}^", full, "--", rel).stdout
+        added = [ln[1:] for ln in diff.split("\n") if ln.startswith("+") and not ln.startswith("+++")]
+        lines = ours.splitlines(keepends=True)
+        for line in added:
+            for i, cur in enumerate(lines):
+                if cur.rstrip("\r\n") == line.rstrip("\r"):
+                    del lines[i]
+                    break
+        with (cfg.vault_dir / rel).open("w", encoding="utf-8", newline="") as f:
+            f.write("".join(lines))
+        git(cfg, "add", "--", rel)
+    return True
+
+
 def undo(cfg: Config, rev: str) -> dict[str, Any]:
     if not HASH.fullmatch(rev):
         raise ToolError(f"not a commit hash: {rev!r}", code=INVALID)
@@ -449,7 +479,7 @@ def undo(cfg: Config, rev: str) -> dict[str, Any]:
             **_unreadable(skipped),
         }
         res = git(cfg, "revert", "--no-commit", "--end-of-options", full, check=False)
-        if res.returncode != 0:
+        if res.returncode != 0 and not _resolve_append_only(cfg, full):
             conflicted = (cfg.git_dir / "REVERT_HEAD").exists() or bool(git(cfg, "ls-files", "-u").stdout)
             git(cfg, "revert", "--abort", check=False)
             if conflicted:
