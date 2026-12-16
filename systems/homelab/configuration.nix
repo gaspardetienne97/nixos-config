@@ -105,12 +105,12 @@
         };
         # Woodshed's MuseScore scores, downloaded here through Orca instead of
         # on the Mac (moved 2026-12-16). The profile is the Orca browser
-        # profile "Woodshed MuseScore", signed in once by hand. nightly stays
-        # off until the Mac's launchd job is retired: both would spend the
-        # same account's daily limit.
+        # profile "Woodshed MuseScore", signed in once by hand. The Mac's
+        # launchd job is disabled (plist kept until a good night here); never
+        # run both, they spend the same account's daily limit.
         scores = {
           enable = true;
-          nightly = false;
+          nightly = true;
           orcaProfile = "c1774073-0fcc-43ba-be71-b234bcfffab6";
         };
       };
