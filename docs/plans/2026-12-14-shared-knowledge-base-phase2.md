@@ -2315,6 +2315,61 @@ commit.
 
 ---
 
+## As built (2026-12-16)
+
+Tasks 0, 2–12 done on `second-brain-v2` (`25612ce`…`908a34e`); 598 tests (baseline
+was 487, not 379: Phase 1 grew). Task 1's spike ran over a Cloudflare quick tunnel
+(no system switch) with a throwaway Authentik app `vault-mcp`; Task 13's skill is
+written, its client README waits for the spike's report. Changes from the plan:
+
+- **Journals (Task 2).** `_other_journal_paths` skipped `*.claimed`, but the suffix
+  is `.claim`; every other writer's journal (pending, `.claim`, `.inflight`) now
+  counts. `snapshot_path` leaves a path another writer has pending alone (it is not
+  a device edit). New: a write another writer built on and already committed is not
+  staged again (`_superseded`), or the librarian's late commit would turn the inbox
+  back in history.
+- **The vault lock was per process, not per thread.** vault-mcp runs tools in a
+  thread pool, so a second thread walked in without the flock. Now per thread.
+- **Inbox (Task 4).** The plan escaped `·` in text with a no-break space, which
+  `add_line`'s whitespace folding undid; text is now stored as sent (only the
+  client and topic fields lose `·`), and a link without a comment ends at its URL
+  (the id is the hash of the stored line).
+- **Undo of inbox and list lines** resolves like `_meta/index.md`/`log.md`
+  (append-only), removing only `- ` entry lines, so undoing the commit that created
+  a list keeps its frontmatter.
+- **Lists (Task 5).** The duplicate check matched prefixes ("Dune" against "Dune
+  Messiah"); it now compares the item part of each line. `add_to_list` resolves the
+  list name case-insensitively before the work-scope check (else "date places"
+  bypassed it).
+- **Search (Task 7).** Results are re-checked against the live note's visibility
+  (a note made personal since the refresh never reaches work); WAL mode; folder
+  filter by exact prefix, not `LIKE`.
+- **vault-mcp (Task 9).** mcp 2.3 hides the text of any exception but its own
+  ToolError, so tools wrap ours. `SB_MCP_CLIENTS` entries carry a `name` (commits
+  and undo use it, not the client id). The public app allows its own Host; the
+  local app allows a bare `Host: localhost` (the default allowlist needs a port and
+  answered 421). One SIGTERM stops both uvicorn servers. Authentik keys are fetched
+  with our own User-Agent: **Cloudflare answers Python-urllib's with 403**, which
+  rejected every token in the spike until fixed.
+- **CLIs.** `vault-search` keeps exact `results` (capture's "already captured?"
+  check) and adds hybrid `related`; `vault-inbox done/add` commit through their own
+  `inbox` journal; `vault-write list` added; `vault-lint` (18 scripts). Lint ignores
+  inline code, code blocks, templates and date links (the daily-note navigation).
+- **Nix (Task 11).** `sandbox` moved to `sandbox.nix` (an option of type attrs would
+  have resolved its `mkForce` at the wrong level); no `flush_interval` (it would land
+  outside `reverse_proxy`, and Caddy flushes event streams anyway); the blueprint
+  generator takes `{ mode = "regex"; url; }` redirect URIs, emitted single-quoted;
+  client ids pinned to `vault-mcp`/`vault-mcp-work`; `offline_access` for refresh
+  tokens. Hermes's jobs join the existing `second-brain-cron` unit (no `cron.nix`).
+  Committed from `second-brain-v2`'s own copy of `authentik-blueprints.nix` plus the
+  Phase 2 hunk: the working tree's copy holds the owner's uncommitted providers.
+- **Skills (Task 12).** Briefs are linked by path (`[[<date>]]` alone is the daily
+  note). Captures get `access` (step 4); tasks, lists, facts and dumps are step 10.
+
+**Spike so far:** Claude Code and Codex on the Mac complete OAuth against the
+pre-registered client (no dynamic registration); tokens carry `aud` = `azp` = the
+client id, `iss` = the provider's issuer, 1 h lifetime, `offline_access` refresh.
+
 ## Open items carried from the design
 
 - Super Productivity: confirm which fields it writes back to CalDAV, and
