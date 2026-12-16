@@ -91,15 +91,22 @@ let
           localCallback
         ];
       };
-      # Work scope: the work Mac's agents see only shared notes. Table-only:
-      # it shares vault-mcp's subdomain, so it has no registry entry.
+      # Work scope: the work Mac's agents (Claude Code, Codex, Al) see only
+      # shared notes. Table-only: it shares vault-mcp's subdomain, so it has
+      # no registry entry. Public (PKCE, no secret): Codex would keep a secret
+      # in plain text in ~/.codex/config.toml (seen in the Phase 2 spike).
+      # Without a secret, any web app could be set up with this client id, so
+      # codes only go to a local listener (the CLIs), and the consent page
+      # makes a stray sign-in link visible instead of silently approved.
       vault-mcp-work = mcpProvider {
         appName = "Vault MCP (work)";
         clientId = "vault-mcp-work";
+        clientType = "public";
+        authorizationFlow = "default-provider-authorization-explicit-consent";
         launchUrl = "https://mcp.${domain}/";
         icon = "obsidian.png";
         groups = [ "homelab-admin" ];
-        redirectUris = claudeApps ++ [ localCallback ];
+        redirectUris = [ localCallback ];
       };
     }
   );
@@ -358,7 +365,7 @@ let
           name: "${lib.toSentenceCase name} OAuth2"
         attrs:
           name: "${lib.toSentenceCase name} OAuth2"
-          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, ${p.authorizationFlow or "default-provider-authorization-implicit-consent"}]]
           invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
           # Without a signing key authentik signs id_tokens with HS256 and serves
           # an empty JWKS; Immich (oauth4webapi) rejects that with "unexpected JWT

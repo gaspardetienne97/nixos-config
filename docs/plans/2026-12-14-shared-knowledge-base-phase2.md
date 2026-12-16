@@ -2360,7 +2360,11 @@ written, its client README waits for the spike's report. Changes from the plan:
   outside `reverse_proxy`, and Caddy flushes event streams anyway); the blueprint
   generator takes `{ mode = "regex"; url; }` redirect URIs, emitted single-quoted;
   client ids pinned to `vault-mcp`/`vault-mcp-work`; `offline_access` for refresh
-  tokens. Hermes's jobs join the existing `second-brain-cron` unit (no `cron.nix`).
+  tokens. **`vault-mcp-work` is a public client** (PKCE, no secret: Codex stores a
+  client secret in plain text in `~/.codex/config.toml`). Without a secret any web
+  app could be set up with its id, so it takes only the localhost callback (the
+  CLIs) and Authentik's explicit-consent flow (`authorizationFlow`, a new per-provider
+  blueprint field). The work Mac's Claude desktop app therefore cannot use it. Hermes's jobs join the existing `second-brain-cron` unit (no `cron.nix`).
   Committed from `second-brain-v2`'s own copy of `authentik-blueprints.nix` plus the
   Phase 2 hunk: the working tree's copy holds the owner's uncommitted providers.
 - **Skills (Task 12).** Briefs are linked by path (`[[<date>]]` alone is the daily
