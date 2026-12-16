@@ -25,6 +25,7 @@ vault-index = "second_brain.cli:index_main"
 vault-inbox = "second_brain.cli:inbox_main"
 vault-access = "second_brain.cli:access_main"
 vault-task = "second_brain.cli:task_main"
+vault-lint = "second_brain.cli:lint_main"
 
 [tool.setuptools.packages.find]
 include = ["second_brain*"]

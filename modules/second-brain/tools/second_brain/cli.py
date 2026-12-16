@@ -477,3 +477,11 @@ def task_main() -> None:
         return mcp_local.call(sock, "complete_task", {"task_id": a.id, **({"note": a.note} if a.note else {})})
 
     run_cli(run)
+
+
+def lint_main() -> None:
+    _Parser(prog="vault-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
+
+    from . import lint
+
+    run_cli(lambda: lint.report(config()))
