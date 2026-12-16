@@ -15,44 +15,7 @@ let
   stateDir = "${hcfg.stateDir}/second-brain";
   notesDir = "${hcfg.stateDir}/workspace/notes";
 
-  # Hardening shared by the gateway and second-brain-init (one list, no
-  # drift). It tightens the module's own (ProtectSystem=strict, writable
-  # stateDir/workingDirectory, ProtectHome=false); the terminal tool runs in
-  # the gateway's sandbox, so these limits bind the agent too.
-  sandbox = {
-    ProtectHome = lib.mkForce true;
-    PrivateDevices = true;
-    ProtectProc = "invisible";
-    ProtectKernelTunables = true;
-    ProtectKernelModules = true;
-    ProtectKernelLogs = true;
-    ProtectControlGroups = true;
-    ProtectClock = true;
-    ProtectHostname = true;
-    RestrictNamespaces = true;
-    RestrictRealtime = true;
-    RestrictSUIDSGID = true;
-    LockPersonality = true;
-    CapabilityBoundingSet = "";
-    AmbientCapabilities = "";
-    SystemCallArchitectures = "native";
-    # @pkey: deno (yt-dlp's JS runtime for YouTube challenges) calls
-    # pkey_alloc/pkey_mprotect and dies with SIGSYS (status 31) without it.
-    SystemCallFilter = [
-      "@system-service"
-      "@pkey"
-    ];
-    # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
-    # PostgreSQL, Avahi, CUPS), which no IP filter covers; `-` tolerates the
-    # ones not running.
-    # /run/second-brain/stt.sock stays reachable: voice notes and videos.
-    InaccessiblePaths = [
-      "-/run/tailscale"
-      "-/run/postgresql"
-      "-/run/avahi-daemon"
-      "-/run/cups"
-    ];
-  };
+  sandbox = import ./sandbox.nix { inherit lib; };
 
   tools = pkgs.callPackage ./tools/package.nix {
     settings = {
@@ -66,6 +29,12 @@ let
       SB_STT_SOCKET = "/run/second-brain/stt.sock";
       # 52 min: see the timeout comment in stt.nix.
       SB_STT_TIMEOUT = "3120";
+      SB_PRIVATE_FOLDERS = builtins.toJSON cfg.privateFolders;
+    }
+    // lib.optionalAttrs cfg.mcp.enable {
+      # Hybrid vault-search, and tasks through vault-mcp (mcp.nix).
+      SB_OLLAMA_SOCKET = cfg.mcp.ollamaSocket;
+      SB_MCP_SOCKET = cfg.mcp.hermesSocket;
     };
   };
 in
@@ -284,6 +253,9 @@ in
     };
 
     systemd.services.hermes-agent.serviceConfig = sandbox // {
+      # vault-mcp runs as the same user: its credentials (the Nextcloud app
+      # password) are 0500 and its own, but hide them from the agent anyway.
+      InaccessiblePaths = sandbox.InaccessiblePaths ++ [ "-/run/credentials/vault-mcp.service" ];
       ReadOnlyPaths = [
         "${hermesHome}/config.yaml"
         "${hermesHome}/.env"

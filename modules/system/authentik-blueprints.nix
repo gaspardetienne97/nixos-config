@@ -59,7 +59,50 @@ let
       # and is archived — see docs/plans/2026-07-28-service-auth-integration.md.
       redirectUris = [ "${url services.jellyfin}/TwoFactorAuth/Oidc/Callback/authentik" ];
     };
-  };
+  }
+  // lib.optionalAttrs (config.modules.secondBrain.enable && config.modules.secondBrain.mcp.enable) (
+    let
+      # MCP clients sign in through these. The apps call back to their own
+      # servers; Claude Code and Codex listen on a random local port.
+      claudeApps = [
+        "https://claude.ai/api/mcp/auth_callback"
+        "https://claude.com/api/mcp/auth_callback"
+      ];
+      localCallback = {
+        mode = "regex";
+        url = ''http://(localhost|127\.0\.0\.1):[0-9]+/.*'';
+      };
+      mcpProvider = extra: {
+        grantTypes = [
+          "authorization_code"
+          "refresh_token"
+        ];
+        extraScopes = [ "offline_access" ]; # the apps keep a refresh token
+      } // extra;
+    in
+    {
+      # Personal scope: the phone apps and the owner's own machines. The
+      # client ids are pinned: vault-mcp maps each to its scope (mcp.nix).
+      vault-mcp = mcpProvider {
+        appName = "Vault MCP";
+        clientId = "vault-mcp";
+        redirectUris = claudeApps ++ [
+          "https://chatgpt.com/connector_platform_oauth_redirect"
+          localCallback
+        ];
+      };
+      # Work scope: the work Mac's agents see only shared notes. Table-only:
+      # it shares vault-mcp's subdomain, so it has no registry entry.
+      vault-mcp-work = mcpProvider {
+        appName = "Vault MCP (work)";
+        clientId = "vault-mcp-work";
+        launchUrl = "https://mcp.${domain}/";
+        icon = "obsidian.png";
+        groups = [ "homelab-admin" ];
+        redirectUris = claudeApps ++ [ localCallback ];
+      };
+    }
+  );
   knownOidcKeys = lib.attrNames oidcProviders;
 
   # A service registering auth = "oidc" without a matching provider/app above
@@ -340,7 +383,15 @@ let
           # appended below this template, so nothing may follow the splice.
           redirect_uris:
     ''
-    + lib.concatMapStrings (u: "      - matching_mode: strict\n        url: \"${u}\"\n") p.redirectUris;
+    + lib.concatMapStrings (
+      # A string is matched exactly; { mode = "regex"; url; } is a regex,
+      # single-quoted so YAML keeps its backslashes.
+      u:
+      if builtins.isAttrs u then
+        "      - matching_mode: ${u.mode}\n        url: '${u.url}'\n"
+      else
+        "      - matching_mode: strict\n        url: \"${u}\"\n"
+    ) p.redirectUris;
 
   mkOidcApp = key: appName: ''
     - model: authentik_core.application
