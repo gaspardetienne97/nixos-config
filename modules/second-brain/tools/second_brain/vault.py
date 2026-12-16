@@ -128,7 +128,7 @@ def read(cfg: Config, rel: str) -> dict[str, Any]:
     }
 
 
-def _check_writable(rel: str) -> None:
+def check_writable(rel: str) -> None:
     if not is_writable(rel):
         raise ToolError(f"the agent may not write {rel}; writable: {', '.join(WRITABLE)}", code=INVALID)
 
@@ -194,7 +194,7 @@ def write(
 @_locked
 def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     if current(cfg, rel) is not None:
         raise ToolError(f"{rel} already exists; read it and append instead", code=CONFLICT)
     return write(cfg, rel, text, exclusive=True, expected=ABSENT)
@@ -224,7 +224,7 @@ def insert_under_heading(text: str, heading: str, line: str) -> str:
 @_locked
 def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[str, Any]:
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     text = _check_hash(cfg, rel, expected)
     if text is None:
         raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
@@ -240,7 +240,7 @@ def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[st
 @_locked
 def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     old = _check_hash(cfg, rel, expected)
     if old is None:
         raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
@@ -260,7 +260,7 @@ def add_line(cfg: Config, rel: str, line: str) -> dict[str, Any]:
     on the fresh text, ATTEMPTS times in all. Line endings (LF/CRLF) are kept.
     """
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     body = " ".join(line.split())  # one line: no injected headings or frontmatter
     if not body:
         raise ToolError("empty line", code=INVALID)
