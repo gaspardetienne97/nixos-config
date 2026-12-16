@@ -215,8 +215,14 @@ class RealEngines:
         from faster_whisper.vad import get_speech_timestamps
 
         started = time.monotonic()
-        audio = decode_audio(str(wav), sampling_rate=SAMPLE_RATE)[: DETECT_WINDOW_SECONDS * SAMPLE_RATE]
+        full = decode_audio(str(wav), sampling_rate=SAMPLE_RATE)
+        audio = full[: DETECT_WINDOW_SECONDS * SAMPLE_RATE]
         speech = bool(get_speech_timestamps(audio))
+        if not speech and len(audio) == len(full):
+            # The window was all of it (a voice note, a music clip): refuse before loading
+            # Whisper, and before Parakeet makes text out of music. A longer file may still
+            # have speech after the window, so it goes on as before.
+            raise Failure("unusable", "no speech in the audio")
 
         def detect(model):
             if speech:

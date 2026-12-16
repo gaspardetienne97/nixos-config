@@ -209,7 +209,7 @@ class Made(list):
     """The models made, and (as .detected) what detect_language saw."""
 
 
-def _fake_faster_whisper(monkeypatch, fail_on_cuda=None, speech=True):
+def _fake_faster_whisper(monkeypatch, fail_on_cuda=None, speech=True, seconds=1200):
     made, detected = Made(), []
 
     class WhisperModel:
@@ -234,12 +234,12 @@ def _fake_faster_whisper(monkeypatch, fail_on_cuda=None, speech=True):
 
             return segments(), types.SimpleNamespace(language=language or "ht")
 
-    # One "sample" per second (SAMPLE_RATE is patched to 1), 20 minutes of them.
+    # One "sample" per second (SAMPLE_RATE is patched to 1), 20 minutes of them by default.
     monkeypatch.setattr(stt_server, "SAMPLE_RATE", 1)
     monkeypatch.setitem(
         sys.modules,
         "faster_whisper",
-        types.SimpleNamespace(WhisperModel=WhisperModel, decode_audio=lambda path, sampling_rate: list(range(1200))),
+        types.SimpleNamespace(WhisperModel=WhisperModel, decode_audio=lambda path, sampling_rate: list(range(seconds))),
     )
     timestamps = [{"start": 0, "end": 5}] if speech else []
     monkeypatch.setitem(sys.modules, "faster_whisper.vad", types.SimpleNamespace(get_speech_timestamps=lambda audio: timestamps))
@@ -272,6 +272,15 @@ def test_detect_language_without_speech_uses_the_first_30_seconds(monkeypatch, s
     made = _fake_faster_whisper(monkeypatch, speech=False)
     assert stt_server.RealEngines(server_cfg).detect_language(tmp_path / "a.wav") == "ht"
     assert made.detected == [(30, False)]
+
+
+def test_a_clip_without_any_speech_is_refused_before_loading_whisper(monkeypatch, server_cfg, tmp_path):
+    # The detection window covers all of it (5 min < 10): nothing to transcribe.
+    made = _fake_faster_whisper(monkeypatch, speech=False, seconds=300)
+    with pytest.raises(stt_server.Failure) as err:
+        stt_server.RealEngines(server_cfg).detect_language(tmp_path / "a.wav")
+    assert (err.value.error, err.value.detail) == ("unusable", "no speech in the audio")
+    assert made == []
 
 
 def test_parakeet_uses_int8_on_the_cpu_with_vad(monkeypatch, server_cfg, tmp_path):
