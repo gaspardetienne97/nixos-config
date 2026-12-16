@@ -2484,7 +2484,9 @@ If test 3 fails with exit 3 (bot check on audio download), add
 "As run"): test 3 passes (the Creole video, garbled before, now transcribed by Whisper turbo on the
 P2000; Whisper no longer downloads into `whisper-models`, the service uses Nix-pinned models); test 5
 passes (voice note through `sb-transcribe`, Parakeet); test 6 passes (`undo 9af6c74`, refused on
-12-14, now succeeds). Tests 5b and 9 are still open.
+12-14, now succeeds). Tests 5b and 9 were skipped on 12-16:
+5b needs the phone (the sync-loss self-heal is covered by `test_daily.py`), and 9 needs a second Telegram
+account (the bot only answers the allowlisted owner id).
 
 ---
 
