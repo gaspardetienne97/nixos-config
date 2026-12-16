@@ -107,7 +107,7 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   sops.secrets."sba/caldav_password" = { };
 
   systemd.services.sba-mcp = {
-    description = "The vault for every agent (MCP)";
+    description = "Second Brain Assistant: the vault for every agent (MCP)";
     wantedBy = [ "multi-user.target" ];
     after = [
       "sba-init.service"

@@ -119,7 +119,7 @@ in
     ];
 
     systemd.sockets.sba-stt = {
-      description = "Second-brain transcription socket";
+      description = "Second Brain Assistant: transcription socket";
       wantedBy = [ "sockets.target" ];
       socketConfig = {
         ListenStream = "/run/sba/stt.sock";
@@ -133,7 +133,7 @@ in
     };
 
     systemd.services."sba-stt@" = {
-      description = "Second-brain transcription (one request)";
+      description = "Second Brain Assistant: transcription (one request)";
       # Instances killed by RuntimeMaxSec or the OOM killer don't pile up in
       # `systemctl --failed` (the journal keeps their logs).
       unitConfig.CollectMode = "inactive-or-failed";

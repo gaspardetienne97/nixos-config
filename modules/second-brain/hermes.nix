@@ -220,7 +220,7 @@ in
     # runs it; `--no-agent` delivers the script's stdout verbatim (empty:
     # nothing sent).
     systemd.services.sba-cron = {
-      description = "Second-brain Hermes cron jobs";
+      description = "Second Brain Assistant: Hermes cron jobs";
       wantedBy = [ "multi-user.target" ];
       after = [ "hermes-agent.service" ];
       requires = [ "hermes-agent.service" ];
