@@ -2380,8 +2380,8 @@ consent page); ChatGPT a per-connector `https://chatgpt.com/connector/oauth/<id>
 (the plan's `connector_platform_oauth_redirect` is gone; now a regex); Claude Code
 `http://localhost:<port>/callback`; Codex `http://127.0.0.1:<port>/callback/<id>`.
 Authentik's regex matching is `fullmatch`. Setup per client: `clients/README.md`.
-Cleanup: the throwaway app `vault-mcp` (provider "Vault MCP spike OAuth2") is left
-for the owner to delete in Authentik (the API token had expired).
+Cleanup done: the throwaway app `vault-mcp`, its provider and binding deleted (no
+tokens left), tunnel and spike server stopped, spike secrets removed.
 
 ## Open items carried from the design
 
