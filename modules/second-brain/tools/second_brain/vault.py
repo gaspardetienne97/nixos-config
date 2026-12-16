@@ -61,6 +61,10 @@ META_SEED = {
         "---\nmaintained_by: agent\n---\n# Log\n\n"
         "Newest last: `- YYYY-MM-DD HH:MM <action> <what>`.\n"
     ),
+    "_meta/inbox.md": (
+        "---\nmaintained_by: agent\naccess: personal\n---\n# Inbox\n\n"
+        "Agents add one line per item; the librarian files them nightly.\n"
+    ),
 }
 
 

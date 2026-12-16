@@ -643,7 +643,7 @@ def test_undo_refuses_the_meta_seed(cfg):
         history.undo(cfg, sha)
     assert e.value.code == INVALID and str(e.value) == "the _meta seed cannot be undone"
     assert log(cfg) == before
-    assert sorted(p.name for p in (cfg.vault_dir / "_meta").iterdir()) == ["index.md", "log.md"]
+    assert sorted(p.name for p in (cfg.vault_dir / "_meta").iterdir()) == ["inbox.md", "index.md", "log.md"]
 
 
 # unreadable files

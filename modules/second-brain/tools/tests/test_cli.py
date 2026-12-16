@@ -167,12 +167,12 @@ def test_init_snapshots_the_vault_then_commits_the_seeded_meta(monkeypatch, caps
     code, out = run(monkeypatch, capsys, cfg, ["vault-init"])
     assert code == 0
     assert out["created"] is True
-    assert out["seeded"] == ["_meta/index.md", "_meta/log.md"]
+    assert out["seeded"] == ["_meta/index.md", "_meta/log.md", "_meta/inbox.md"]
     assert out["commit"]
     assert log(cfg) == ["Hermes|Seed _meta", "Snapshot|Vault before agent v2"]
     root = history.git(cfg, "rev-list", "--max-parents=0", "HEAD").stdout.strip()
     assert history.git(cfg, "ls-tree", "-r", "--name-only", root).stdout.split() == ["Welcome.md"]
-    assert sorted(tracked(cfg)) == ["Welcome.md", "_meta/index.md", "_meta/log.md"]
+    assert sorted(tracked(cfg)) == ["Welcome.md", "_meta/inbox.md", "_meta/index.md", "_meta/log.md"]
     assert not (cfg.state_dir / "pending-paths").exists()
 
     code, out = run(monkeypatch, capsys, cfg, ["vault-init"])
@@ -184,9 +184,9 @@ def test_init_keeps_an_existing_meta(monkeypatch, capsys, cfg):
     (cfg.vault_dir / "_meta").mkdir()
     (cfg.vault_dir / "_meta/index.md").write_text("mine\n")
     code, out = run(monkeypatch, capsys, cfg, ["vault-init"])
-    assert code == 0 and out["seeded"] == ["_meta/log.md"]
+    assert code == 0 and out["seeded"] == ["_meta/log.md", "_meta/inbox.md"]
     assert (cfg.vault_dir / "_meta/index.md").read_text() == "mine\n"
-    assert history.git(cfg, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["_meta/log.md"]
+    assert history.git(cfg, "show", "--name-only", "--format=", "HEAD").stdout.split() == ["_meta/inbox.md", "_meta/log.md"]
 
 
 def test_text_file_stdin_without_a_pipe_is_refused(monkeypatch, capsys, cfg):
