@@ -96,6 +96,12 @@
 
         # Key exchange algorithms
         KexAlgorithms = [
+          # Post-quantum hybrids first (OpenSSH 10 prefers mlkem; sntrup for
+          # older clients), so recorded sessions resist "store now, decrypt
+          # later". Classic curve25519 stays for clients without either.
+          "mlkem768x25519-sha256"
+          "sntrup761x25519-sha512@openssh.com"
+          "curve25519-sha256"
           "curve25519-sha256@libssh.org"
           "diffie-hellman-group16-sha512"
           "diffie-hellman-group18-sha512"
@@ -745,26 +751,11 @@
       };
     };
 
-    # Additional hardening through systemd
-    systemd.services = {
-      # Harden SSH service
-      sshd.serviceConfig = {
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictSUIDSGID = true;
-        RestrictRealtime = true;
-        RestrictNamespaces = true;
-        LockPersonality = true;
-        MemoryDenyWriteExecute = true;
-        PrivateDevices = true;
-        PrivateTmp = true;
-        NoNewPrivileges = true;
-        SystemCallFilter = "@system-service";
-        SystemCallArchitectures = "native";
-      };
-    };
+    # No systemd sandboxing on sshd (removed 2026-12-16). Every login session
+    # is a child of sshd.service and inherits its sandbox: ProtectHome hid
+    # /home from logged-in users, NoNewPrivileges broke sudo, and
+    # SystemCallFilter=@system-service blocks chroot (@mount), which OpenSSH
+    # 10.6's sshd-auth calls, so every login died with SIGSYS ("unpriv child
+    # crash" in the sshd journal). Harden sshd through sshd_config instead.
   };
 }

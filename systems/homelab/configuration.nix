@@ -200,6 +200,12 @@
       "wheel"
       "docker"
     ];
+    # SSH keys allowed to log in as gaspard (passwords are off; see
+    # modules/system/security.nix). The key has a non-default name; the Mac's
+    # ~/.ssh/config maps `ssh homelab` (and the tailnet IP/names) to it.
+    openssh.authorizedKeys.keys = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMHOlfXuCsgJI+1XHffnhocm2NuMcaPmy947xRW2gArG work-macbook to nixos-home-server"
+    ];
   };
 
   # nix helper
@@ -292,6 +298,29 @@
     # here, NOT in environment.systemPackages
 
     uv
+
+    # T3 Code's preview browser downloads a prebuilt chrome-headless-shell into
+    # ~/.t3-server/tools; `t3 browser setup` would apt-get these, so provide
+    # them through nix-ld instead. Verified against Chrome 157 with --dump-dom.
+    # T3's "missing libraries" list comes from ldd, which bypasses nix-ld and
+    # over-reports; run the binary with the service's env to see the real miss.
+    alsa-lib # libasound.so.2, loaded even when headless
+    glib
+    nspr
+    nss
+    at-spi2-core # libatk, libatk-bridge, libatspi
+    dbus
+    expat
+    libgbm
+    libxkbcommon
+    systemd # libudev
+    libx11
+    libxcb
+    libxcomposite
+    libxdamage
+    libxext
+    libxfixes
+    libxrandr
 
   ];
 
