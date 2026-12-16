@@ -489,8 +489,15 @@ def commit(cfg: Config, message: str, mark: str = CAPTURE, client: str | None = 
 # Agent-maintained notes that only ever gain lines at the end. Each capture
 # appends to them, so the next capture's lines sit right after this one's and
 # a plain revert of an older capture conflicts there. They are resolved by
-# removing exactly the lines the reverted commit added.
-APPEND_ONLY = ("_meta/index.md", "_meta/log.md")
+# removing exactly the lines the reverted commit added. The agents' inbox and
+# running lists also only gain lines from agents (the librarian and the owner
+# remove or tick them), so the same holds: a line already gone stays gone.
+APPEND_ONLY = ("_meta/index.md", "_meta/log.md", "_meta/inbox.md")
+APPEND_ONLY_FOLDERS = ("30-Resources/Lists/",)
+
+
+def _append_only(rel: str) -> bool:
+    return rel in APPEND_ONLY or (rel.startswith(APPEND_ONLY_FOLDERS) and rel.count("/") == 2)
 
 
 def _resolve_append_only(cfg: Config, full: str) -> bool:
@@ -498,12 +505,14 @@ def _resolve_append_only(cfg: Config, full: str) -> bool:
     resolve those and return True; otherwise leave everything for the abort."""
     unmerged = git(cfg, "diff", "--name-only", "--diff-filter=U").stdout.split("\n")
     unmerged = [p for p in unmerged if p]
-    if not unmerged or any(p not in APPEND_ONLY for p in unmerged):
+    if not unmerged or not all(_append_only(p) for p in unmerged):
         return False
     for rel in unmerged:
         ours = git(cfg, "show", f"HEAD:{rel}").stdout
         diff = git(cfg, "diff", "--no-color", "-U0", f"{full}^", full, "--", rel).stdout
-        added = [ln[1:] for ln in diff.split("\n") if ln.startswith("+") and not ln.startswith("+++")]
+        # Entries only ("- …" lines): when the reverted commit created the note
+        # (a list's first item), its frontmatter and heading stay for the later entries.
+        added = [ln[1:] for ln in diff.split("\n") if ln.startswith("+- ")]
         lines = ours.splitlines(keepends=True)
         for line in added:
             for i, cur in enumerate(lines):

@@ -775,3 +775,21 @@ def test_the_lock_holds_across_threads(cfg):
         order.append("main")
     t.join(5)
     assert order == ["main", "other"]
+
+
+def test_undo_of_an_older_inbox_or_list_line(cfg):
+    from second_brain import inbox, lists
+
+    vault.seed_meta(cfg)
+    history.commit(cfg, "Seed")
+    inbox.add(cfg, kind="fact", text="first", scope="personal", client="c")
+    lists.add(cfg, "Books", "Dune", client="c")
+    first = history.commit(cfg, "Inbox and list: first")["commit"]
+    inbox.add(cfg, kind="fact", text="second", scope="personal", client="c")
+    lists.add(cfg, "Books", "Piranesi", client="c")
+    history.commit(cfg, "Inbox and list: second")
+    history.undo(cfg, first)
+    assert [i["text"] for i in inbox.pending(cfg)] == ["second"]
+    books = vault.current(cfg, "30-Resources/Lists/Books.md")
+    assert vault.frontmatter(books)["type"] == "list" and "# Books" in books
+    assert "Piranesi" in books and "Dune" not in books
