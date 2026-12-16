@@ -2309,10 +2309,20 @@ Detection dominates a short voice note (5.6 of 13.2 s, most of it loading Whispe
 cache dropped it overnight). Kept on purpose (a smaller detector confuses Creole and French); reported to
 the owner, nothing changed.
 
-Found along the way:
-- `/new` asks for confirmation every time: "Always approve" can't be saved (Hermes' `config.yaml` is
-  Nix-generated, read-only). `approvals.destructive_slash_confirm: false` in `hermes.nix` would silence it.
-- A title ending in a period gives `Konsèy..md`: the skill's title cleaning doesn't drop a trailing `.`.
-- With no speech at all the service still runs Parakeet and lets the garbage check refuse; a direct
-  "no speech" refusal would save a few seconds.
-- Step 7 (`MemoryDenyWriteExecute`) waits for the owner's yes (it needs a switch).
+Found along the way, all fixed on 2026-12-16 (switch to `81g4hyq…`, commits 0542d9d, 9e943f3 and the
+MemoryDenyWriteExecute one):
+- `/new` asked for confirmation every time ("Always approve" can't be saved: Hermes' `config.yaml` is
+  Nix-generated): `approvals.destructive_slash_confirm = false` (also covers `/clear`, `/reset`, `/undo`).
+- A title ending in a period gave `Konsèy..md`: the skill now drops a trailing `.`.
+- With no speech at all the service ran Parakeet and let the garbage check refuse: now a clip of
+  10 min or less with no speech is refused ("no speech in the audio") before Whisper loads. Longer
+  files go on as before (speech may start after the detection window). A YouTube hint skips detection,
+  so a hinted music video still goes through Parakeet and the garbage check.
+- **Step 7:** `MemoryDenyWriteExecute = true` kept. One request through the sandboxed service as
+  `hermes`: `detected fr in 6.0 s on cuda`, 33.9 s wall. ctranslate2 carries sm_61 code, so the
+  driver's PTX JIT (which needs W+X memory) never runs.
+- **Step 9:** `/var/lib/hermes/second-brain/whisper-models` deleted by the owner's root script.
+- **Unrelated, same switch:** the `orca` flake input pinned a PR commit that a force-push removed (the
+  404 that broke root's `nixos-rebuild`). It now follows the PR's branch,
+  `github:dcieslak19973/orca?ref=dcieslak19973/nix-flake` (same build; `flake.nix` and `flake.lock`
+  left uncommitted with the owner's other changes there).
