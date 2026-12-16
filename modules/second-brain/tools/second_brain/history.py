@@ -401,6 +401,19 @@ def request_scan(cfg: Config) -> None:
     cfg.scan_request.write_text(datetime.now().isoformat() + "\n")
 
 
+def _superseded(cfg: Config, rel: str, post: str) -> bool:
+    """The note changed since our write, and HEAD already holds that change.
+
+    Device edits are never committed over a pending agent write (the paths
+    are excluded), so a HEAD that matches the disk here came from another
+    writer's commit, made after it wrote on top of ours."""
+    disk = _on_disk_blob(cfg, rel)
+    if disk is None or disk == post:
+        return False
+    head = git(cfg, "rev-parse", "-q", "--verify", f"HEAD:{rel}", check=False).stdout.strip()
+    return head == disk
+
+
 def _commit_pending(
     cfg: Config, message: str, mark: str = CAPTURE, client: str | None = None
 ) -> tuple[str | None, str | None, str | None, list[str]]:
@@ -411,7 +424,9 @@ def _commit_pending(
     with locked(cfg):
         init(cfg)
         entries = _claim_journal(cfg)
-        paths = sorted(entries)
+        # A write another writer then built on and committed is in history
+        # through that commit; staging ours now would turn the note back.
+        paths = sorted(p for p in entries if not _superseded(cfg, p, entries[p]))
         # Other writers' uncommitted writes are theirs to commit, not a device's.
         others = sorted(_other_entries(cfg).keys() - entries.keys())
         before, skipped = _commit_device_edits(cfg, paths + others)

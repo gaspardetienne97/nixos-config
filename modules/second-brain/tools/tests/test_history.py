@@ -732,3 +732,25 @@ def test_writer_name_is_checked(monkeypatch):
     c = common.config()
     assert c.writer == "mcp" and c.pending_file.name == "pending-paths-mcp"
     assert c.private_folders == ("Journal/", "Health/")
+
+
+def test_a_write_another_writer_built_on_and_committed_is_not_committed_back(cfg):
+    vault.create(cfg, "_meta/n.md", "---\nmaintained_by: agent\n---\n# n\n")
+    history.commit(cfg, "Seed n")
+    vault.add_line(cfg, "_meta/n.md", "hermes")  # Hermes: written, commit later
+    m = mcp_cfg(cfg)
+    vault.add_line(m, "_meta/n.md", "mcp")  # MCP builds on it and commits at once
+    assert history.commit(m, "MCP: n")["files"] == ["_meta/n.md"]
+    later = history.commit(cfg, "Capture: n")
+    assert later["commit"] is None and later["device_commit_after"] is None
+    head = history.git(cfg, "show", "HEAD:_meta/n.md").stdout
+    assert head == vault.current(cfg, "_meta/n.md") and head.endswith("hermes\nmcp\n")
+
+
+def test_a_device_edit_after_the_agent_write_is_still_its_own_commit(cfg):
+    vault.create(cfg, "_meta/d.md", "---\nmaintained_by: agent\n---\n# d\n")
+    history.commit(cfg, "Seed d")
+    vault.add_line(cfg, "_meta/d.md", "agent")
+    (cfg.vault_dir / "_meta/d.md").write_text("---\nmaintained_by: agent\n---\n# d\nagent\nphone\n")
+    done = history.commit(cfg, "Capture: d")
+    assert done["files"] == ["_meta/d.md"] and done["device_commit_after"]
