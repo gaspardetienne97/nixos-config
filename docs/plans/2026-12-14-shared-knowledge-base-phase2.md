@@ -2370,9 +2370,18 @@ written, its client README waits for the spike's report. Changes from the plan:
 - **Skills (Task 12).** Briefs are linked by path (`[[<date>]]` alone is the daily
   note). Captures get `access` (step 4); tasks, lists, facts and dumps are step 10.
 
-**Spike so far:** Claude Code and Codex on the Mac complete OAuth against the
-pre-registered client (no dynamic registration); tokens carry `aud` = `azp` = the
-client id, `iss` = the provider's issuer, 1 h lifetime, `offline_access` refresh.
+**Spike result: OAuth for every client, no bearer tokens.** claude.ai, ChatGPT,
+Claude Code and Codex all completed OAuth against a pre-registered Authentik client
+(no dynamic registration; each needs the client ID typed in) and called `whoami`.
+Tokens: `aud` = `azp` = the client ID (the `resource` the clients send is not put
+in `aud`), `iss` = the provider's issuer, 1 h lifetime, `offline_access` refresh.
+Callbacks: claude.ai `https://claude.ai/api/mcp/auth_callback` (it asks for a
+consent page); ChatGPT a per-connector `https://chatgpt.com/connector/oauth/<id>`
+(the plan's `connector_platform_oauth_redirect` is gone; now a regex); Claude Code
+`http://localhost:<port>/callback`; Codex `http://127.0.0.1:<port>/callback/<id>`.
+Authentik's regex matching is `fullmatch`. Setup per client: `clients/README.md`.
+Cleanup: the throwaway app `vault-mcp` (provider "Vault MCP spike OAuth2") is left
+for the owner to delete in Authentik (the API token had expired).
 
 ## Open items carried from the design
 
