@@ -186,6 +186,10 @@ in
         RestrictRealtime = true;
         RestrictSUIDSGID = true;
         LockPersonality = true;
+        # No writable+executable memory. Works with Whisper on CUDA (checked
+        # 2026-12-16): ctranslate2 ships sm_61 code, so the driver's PTX JIT, which
+        # would need W+X, never runs. A build without sm_61 would fail here.
+        MemoryDenyWriteExecute = true;
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         SystemCallArchitectures = "native";
