@@ -1,5 +1,5 @@
-"""Call vault-mcp's local Unix socket (personal scope, no token): how Hermes's
-vault-task reaches Nextcloud tasks without holding the Nextcloud password."""
+"""Call sba-mcp's local Unix socket (personal scope, no token): how Hermes's
+sba-task reaches Nextcloud tasks without holding the Nextcloud password."""
 
 from __future__ import annotations
 
@@ -28,15 +28,15 @@ async def _call(sock: Path, tool: str, args: dict[str, Any]) -> Any:
 
 def call(sock: Path | None, tool: str, args: dict[str, Any]) -> Any:
     if sock is None:
-        raise ToolError("SB_MCP_SOCKET is not set: tasks go through vault-mcp")
+        raise ToolError("SB_MCP_SOCKET is not set: tasks go through sba-mcp")
     try:
         return asyncio.run(asyncio.wait_for(_call(sock, tool, args), TIMEOUT + 5))
     except ToolError:
         raise
     except (OSError, TimeoutError) as err:
-        raise ToolError(f"vault-mcp is not reachable on {sock}: {err}") from err
+        raise ToolError(f"sba-mcp is not reachable on {sock}: {err}") from err
     except BaseExceptionGroup as group:  # the transport's task group: report the first cause
         leaf: BaseException = group
         while isinstance(leaf, BaseExceptionGroup):
             leaf = leaf.exceptions[0]
-        raise ToolError(f"vault-mcp call failed: {type(leaf).__name__}: {leaf}") from group
+        raise ToolError(f"sba-mcp call failed: {type(leaf).__name__}: {leaf}") from group

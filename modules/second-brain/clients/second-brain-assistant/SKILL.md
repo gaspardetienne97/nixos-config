@@ -1,11 +1,11 @@
 ---
-name: personal-vault
-description: "The owner's personal knowledge base (the `vault` MCP server): read their preferences and notes, save durable facts, list items, links and tasks, and apply what they have been learning to the current work. Use at the start of a session, when they share something worth keeping, ask to add to a list or a task, or ask what their notes say."
+name: second-brain-assistant
+description: "The owner's Second Brain Assistant (the `sba` MCP server), their personal knowledge base: read their preferences and notes, save durable facts, list items, links and tasks, and apply what they have been learning to the current work. Use at the start of a session, when they share something worth keeping, ask to add to a list or a task, or ask what their notes say."
 ---
 
-# The owner's vault
+# The owner's Second Brain Assistant
 
-The `vault` MCP server is the owner's Obsidian knowledge base, shared by all their
+The `sba` MCP server is the owner's Obsidian knowledge base, shared by all their
 agents. A nightly librarian files what you send. Pass `agent: "<your name>"` on
 every call (`claude-code`, `codex`, `al`, `claude-app`, `chatgpt`): it is recorded
 with your writes.

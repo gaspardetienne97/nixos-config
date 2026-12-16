@@ -1,4 +1,4 @@
-# second-brain-tools: the only way the agent writes the vault. Offline tests
+# sba-tools: the only way the agent writes the vault. Offline tests
 # run in checkPhase, so a failing test cannot deploy.
 {
   lib,
@@ -10,12 +10,12 @@
   # SB_* defaults baked into the wrappers: Hermes strips most of the
   # environment from terminal children, so the wrapper delivers them.
   settings ? { },
-  # The transcription engines (faster-whisper, onnx-asr) for sb-stt-serve;
+  # The transcription engines (faster-whisper, onnx-asr) for sba-stt-serve;
   # only the server's build (stt.nix) sets it.
   withStt ? false,
 }:
 python3Packages.buildPythonApplication {
-  pname = "second-brain-tools";
+  pname = "sba-tools";
   version = "0.1.0";
   pyproject = true;
   src = lib.fileset.toSource {
@@ -41,7 +41,7 @@ python3Packages.buildPythonApplication {
       numpy # search index vectors
       caldav # Nextcloud tasks
       icalendar
-      mcp # vault-mcp
+      mcp # sba-mcp
       uvicorn
       pyjwt
       cryptography # RS256 tokens
@@ -83,5 +83,5 @@ python3Packages.buildPythonApplication {
     ]) settings
   );
 
-  meta.description = "Vault tools for the second-brain agent";
+  meta.description = "Vault tools for the Second Brain Assistant";
 }

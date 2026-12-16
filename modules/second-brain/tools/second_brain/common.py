@@ -63,7 +63,7 @@ class Config:
     task_list: str = "agent-inbox"
     ollama_socket: Path | None = None
     embed_model: str = "nomic-embed-text"
-    mcp_socket: Path | None = None  # vault-mcp's local socket (Hermes's way to tasks)
+    mcp_socket: Path | None = None  # sba-mcp's local socket (Hermes's way to tasks)
 
     @property
     def git_dir(self) -> Path:

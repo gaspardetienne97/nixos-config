@@ -71,8 +71,8 @@ async def test_tasks_through_the_server(cfg):
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 CLIENTS = {
-    "cid-personal": {"name": "vault-mcp", "scope": "personal", "issuer": "https://auth.test/application/o/vault-mcp/"},
-    "cid-work": {"name": "vault-mcp-work", "scope": "work", "issuer": "https://auth.test/application/o/vault-mcp-work/"},
+    "cid-personal": {"name": "sba", "scope": "personal", "issuer": "https://auth.test/application/o/sba-mcp/"},
+    "cid-work": {"name": "sba-work", "scope": "work", "issuer": "https://auth.test/application/o/sba-work/"},
 }
 
 
@@ -91,9 +91,9 @@ def token(aud, iss, exp_in=600, key=KEY):
 
 async def test_verifier_maps_clients_to_their_scope(verifier):
     w = await verifier.verify_token(token("cid-work", CLIENTS["cid-work"]["issuer"]))
-    assert (w.client_id, w.scopes) == ("vault-mcp-work", ["work"])
+    assert (w.client_id, w.scopes) == ("sba-work", ["work"])
     p = await verifier.verify_token(token(["cid-personal", "other"], CLIENTS["cid-personal"]["issuer"]))
-    assert (p.client_id, p.scopes) == ("vault-mcp", ["personal"])
+    assert (p.client_id, p.scopes) == ("sba", ["personal"])
     s = await verifier.verify_token("s3cret")
     assert (s.client_id, s.scopes) == ("al-bearer", ["work"])
 
@@ -122,7 +122,7 @@ async def test_the_public_app_asks_for_a_token(cfg, verifier):
     import httpx
 
     app = mcp_server.public_app(
-        cfg, clients=CLIENTS, issuer="https://auth.test/application/o/vault-mcp/",
+        cfg, clients=CLIENTS, issuer="https://auth.test/application/o/sba-mcp/",
         public_url="https://mcp.example.com/mcp",
     )  # fmt: skip
     transport = httpx.ASGITransport(app=app)
@@ -130,7 +130,7 @@ async def test_the_public_app_asks_for_a_token(cfg, verifier):
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=transport, base_url="https://mcp.example.com") as h:
             meta = (await h.get("/.well-known/oauth-protected-resource/mcp")).json()
-            assert meta["authorization_servers"] == ["https://auth.test/application/o/vault-mcp/"]
+            assert meta["authorization_servers"] == ["https://auth.test/application/o/sba-mcp/"]
             assert meta["resource"] == "https://mcp.example.com/mcp"
             r = await h.post("/mcp", json={}, headers=accept)
             assert r.status_code == 401 and "resource_metadata=" in r.headers["www-authenticate"]

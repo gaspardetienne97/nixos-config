@@ -1,4 +1,4 @@
-"""vault-lint: a report for the librarian (it changes nothing).
+"""sba-lint: a report for the librarian (it changes nothing).
 
 - broken: [[links]] that resolve to no file;
 - shared_to_personal: a shared note linking a note work clients cannot read;

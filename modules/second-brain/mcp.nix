@@ -1,4 +1,4 @@
-# vault-mcp: the vault for every agent (Phase 2). Claude/ChatGPT apps, Claude
+# sba-mcp: the Second Brain Assistant's vault for every agent (Phase 2). Claude/ChatGPT apps, Claude
 # Code, Codex and Al reach it through Caddy with Authentik tokens (the client
 # decides personal or work scope); Hermes reaches it on a Unix socket.
 # A Unix-socket proxy gives the sandboxes Ollama's embeddings, and a timer
@@ -13,7 +13,7 @@
 let
   cfg = config.modules.secondBrain;
   hcfg = config.services.hermes-agent;
-  stateDir = "${hcfg.stateDir}/second-brain";
+  stateDir = "${hcfg.stateDir}/sba";
   domain = config.homelab.domain;
   port = 8770;
   sandbox = import ./sandbox.nix { inherit lib; };
@@ -24,15 +24,15 @@ let
   # for discovery.
   issuer = slug: "https://auth.${domain}/application/o/${slug}/";
   clients = {
-    vault-mcp = {
-      name = "vault-mcp";
+    sba = {
+      name = "sba";
       scope = "personal";
-      issuer = issuer "vault-mcp-oidc";
+      issuer = issuer "sba-oidc";
     };
-    vault-mcp-work = {
-      name = "vault-mcp-work";
+    sba-work = {
+      name = "sba-work";
       scope = "work";
-      issuer = issuer "vault-mcp-work-oidc";
+      issuer = issuer "sba-work-oidc";
     };
   };
 
@@ -44,9 +44,9 @@ let
     SB_CALDAV_PASSWORD_FILE = "%d/caldav-password";
     SB_OLLAMA_SOCKET = cfg.mcp.ollamaSocket;
     SB_MCP_SOCKET = cfg.mcp.hermesSocket;
-    SB_MCP_ISSUER = clients.vault-mcp.issuer;
+    SB_MCP_ISSUER = clients.sba.issuer;
     SB_MCP_CLIENTS = builtins.toJSON clients;
-    SB_MCP_PUBLIC_URL = "https://mcp.${domain}/mcp";
+    SB_MCP_PUBLIC_URL = "https://sba.${domain}/mcp";
     SB_MCP_PORT = toString port;
   };
 
@@ -71,8 +71,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   ];
 
   # Ollama over a Unix socket: the sandboxes deny TCP to loopback.
-  systemd.sockets.ollama-embed = {
-    description = "Ollama for the second-brain sandboxes";
+  systemd.sockets.sba-embed = {
+    description = "Ollama for the Second Brain Assistant's sandboxes";
     wantedBy = [ "sockets.target" ];
     socketConfig = {
       ListenStream = cfg.mcp.ollamaSocket;
@@ -81,8 +81,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
       SocketMode = "0660";
     };
   };
-  systemd.services.ollama-embed = {
-    description = "Ollama for the second-brain sandboxes (proxy)";
+  systemd.services.sba-embed = {
+    description = "Ollama for the Second Brain Assistant's sandboxes (proxy)";
     requires = [ "ollama.service" ];
     after = [ "ollama.service" ];
     serviceConfig = {
@@ -102,18 +102,18 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   };
   services.ollama.loadModels = [ "nomic-embed-text" ];
 
-  # The Nextcloud app password ("vault-mcp tasks"): root-only on disk, handed
+  # The Nextcloud app password ("sba tasks"): root-only on disk, handed
   # to the unit by LoadCredential.
-  sops.secrets."second-brain/caldav_password" = { };
+  sops.secrets."sba/caldav_password" = { };
 
-  systemd.services.vault-mcp = {
+  systemd.services.sba-mcp = {
     description = "The vault for every agent (MCP)";
     wantedBy = [ "multi-user.target" ];
     after = [
-      "second-brain-init.service"
+      "sba-init.service"
       "network-online.target"
     ];
-    requires = [ "second-brain-init.service" ];
+    requires = [ "sba-init.service" ];
     wants = [ "network-online.target" ];
     environment = env;
     serviceConfig =
@@ -122,14 +122,14 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
       // {
         User = hcfg.user;
         Group = hcfg.group;
-        ExecStart = "${cfg.tools}/bin/vault-mcp";
+        ExecStart = "${cfg.tools}/bin/sba-mcp";
         Restart = "on-failure";
         RestartSec = 5;
         # The socket dir and socket are the hermes group's (UMask 0007).
-        RuntimeDirectory = "vault-mcp";
+        RuntimeDirectory = "sba/mcp";
         RuntimeDirectoryMode = "0750";
         UMask = "0007";
-        LoadCredential = [ "caldav-password:${config.sops.secrets."second-brain/caldav_password".path}" ];
+        LoadCredential = [ "caldav-password:${config.sops.secrets."sba/caldav_password".path}" ];
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;
@@ -164,9 +164,9 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   };
 
   # The index follows the vault, device edits included, every 10 minutes.
-  systemd.services.second-brain-index = {
+  systemd.services.sba-index = {
     description = "Refresh the vault's search index";
-    after = [ "second-brain-init.service" ];
+    after = [ "sba-init.service" ];
     environment = {
       inherit (env) SB_PRIVATE_FOLDERS SB_OLLAMA_SOCKET;
     };
@@ -177,7 +177,7 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
         Type = "oneshot";
         User = hcfg.user;
         Group = hcfg.group;
-        ExecStart = "${cfg.tools}/bin/vault-index";
+        ExecStart = "${cfg.tools}/bin/sba-index";
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;
@@ -189,7 +189,7 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
         Nice = 10;
       };
   };
-  systemd.timers.second-brain-index = {
+  systemd.timers.sba-index = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "2min";
@@ -198,11 +198,11 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   };
 
   # Public behind Caddy and the tunnel, without forward auth: MCP clients
-  # cannot do a browser login per request, so vault-mcp checks Authentik's
+  # cannot do a browser login per request, so sba-mcp checks Authentik's
   # tokens itself. Caddy flushes text/event-stream (streamable HTTP) as it comes.
-  homelab.services.vault-mcp = {
-    displayName = "Vault MCP";
-    subdomain = "mcp";
+  homelab.services.sba = {
+    displayName = "Second Brain Assistant";
+    subdomain = "sba";
     inherit port;
     auth = "oidc";
     groups = [ "homelab-admin" ];

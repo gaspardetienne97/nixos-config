@@ -2315,6 +2315,28 @@ commit.
 
 ---
 
+## Names (renamed 2026-12-16, before deploying Phase 2)
+
+The assistant is the **Second Brain Assistant** (display name); `sba` is its
+technical prefix. This plan and Phase 1's keep the old names as written; read them
+through this table. Internal identifiers stay: the Python package `second_brain`,
+`SB_*` variables, the Nix option `modules.secondBrain`, the git trailers `Sb-Agent`
+and `Sb-Client` (undo reads them on existing commits).
+
+| Was | Now |
+|---|---|
+| `vault-extract`, `vault-write`, … `vault-lint`; `sb-transcribe`, `sb-proposals`, … | `sba-extract`, `sba-write`, … `sba-lint`; `sba-transcribe`, `sba-proposals`, … |
+| `vault-mcp` (service, command) | `sba-mcp` |
+| `second-brain-init`, `-cron`, `-index`, `-nextcloud-scan`, `-stt@` / `.socket` | `sba-init`, `sba-cron`, `sba-index`, `sba-nextcloud-scan`, `sba-stt@` / `.socket` |
+| `nextcloud-vault-mount`, `ollama-embed` | `sba-nextcloud-mount`, `sba-embed` |
+| `/var/lib/hermes/second-brain` | `/var/lib/hermes/sba` |
+| `/run/second-brain/stt.sock`, `/run/ollama-embed/ollama.sock`, `/run/vault-mcp/hermes.sock` | `/run/sba/stt.sock`, `/run/sba/embed.sock`, `/run/sba/mcp/hermes.sock` |
+| sops `second-brain/telegram_env`, `second-brain/caldav_password` | `sba/telegram_env`, `sba/caldav_password` |
+| Hermes cron `sb-proposals`, `sb-sweep`, `sb-librarian` | `sba-proposals`, `sba-sweep`, `sba-librarian` |
+| `mcp.gaspardetienne.com`, Authentik "Vault MCP" (+ work), clients `vault-mcp` / `vault-mcp-work`, slugs `vault-mcp-oidc` / `vault-mcp-work-oidc` | `sba.gaspardetienne.com`, "Second Brain Assistant" (+ " (work)"), clients `sba` / `sba-work`, slugs `sba-oidc` / `sba-work-oidc` |
+| MCP server `vault`, client skill `personal-vault` | MCP server `sba`, client skill `second-brain-assistant` |
+| package `second-brain-tools` | `sba-tools` |
+
 ## As built (2026-12-16)
 
 Tasks 0, 2–12 done on `second-brain-v2` (`25612ce`…`908a34e`); 598 tests (baseline

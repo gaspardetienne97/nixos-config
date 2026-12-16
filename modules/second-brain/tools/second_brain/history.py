@@ -6,7 +6,7 @@ Commits are split by author:
 - "Devices": whatever changed on the owner's devices;
 - "Hermes": the agent's writes, exactly the bytes it wrote (recorded as blobs
   at write time), marked with an `Sb-Agent:` trailer. Only these can be
-  undone, except vault-init's `Sb-Agent: seed` commit of _meta/.
+  undone, except sba-init's `Sb-Agent: seed` commit of _meta/.
 
 Before the agent overwrites a note, the note's current state is committed as
 Devices, so an owner's edit never ends up inside an agent commit; an edit that
@@ -39,7 +39,7 @@ DEVICES = "Devices <devices@localhost>"
 SNAPSHOT = "Snapshot <snapshot@localhost>"
 DEVICE_MESSAGE = "Edits from devices"
 MARKER = "Sb-Agent"  # trailer on agent commits: "capture", "undo" or "seed"
-CAPTURE, UNDO, SEED = "capture", "undo", "seed"  # a seed (vault-init's _meta) is never undone
+CAPTURE, UNDO, SEED = "capture", "undo", "seed"  # a seed (sba-init's _meta) is never undone
 CLIENT = "Sb-Client"  # trailer on MCP commits: "<oauth client> (<agent name>)"
 HASH = re.compile(r"[0-9a-f]{7,40}")  # undo takes hashes only: no refs, no options
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -58,7 +58,7 @@ EXCLUDES = [
 ]
 
 # Lock files this thread holds -> nesting depth (commit() calls init(), ...).
-# Per thread: another thread (vault-mcp runs tools in a pool) must take the
+# Per thread: another thread (sba-mcp runs tools in a pool) must take the
 # flock itself, on its own descriptor, and so wait for this one.
 _local = threading.local()
 

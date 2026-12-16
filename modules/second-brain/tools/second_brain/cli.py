@@ -28,15 +28,15 @@ Prints one JSON object. Exit codes:
   1 failed
   2 bad input (fix and retry)
   3 rate limited (retry later)
-  4 conflict (vault-read again, redo the edit)"""
+  4 conflict (sba-read again, redo the edit)"""
 
 DASH_HINT = "(if a value starts with '-', write --opt=VALUE, or put -- before positional arguments)"
 PATH_HELP = "vault-relative path, e.g. '30-Resources/AI coding.md'"
-EXPECT_HELP = "the note's hash from vault-read"
+EXPECT_HELP = "the note's hash from sba-read"
 
 # Hermes (agent/shell_hooks.py, BLOCK_EXIT_CODE) blocks a pre_tool_call whose hook exits 2.
 # Any other failing exit with a non-directive JSON stdout (run_cli's {"error": ...}) lets
-# the call run, so sb-propose-hook reports its own failures this way, never via run_cli.
+# the call run, so sba-propose-hook reports its own failures this way, never via run_cli.
 HOOK_BLOCK = 2
 
 
@@ -78,7 +78,7 @@ def _text(path: str) -> str:
     if path == "-" and sys.stdin.isatty():  # would wait forever for input
         raise ToolError(
             "--text-file - reads stdin, but nothing was piped in; use a heredoc: "
-            "vault-write thought --text-file - <<'EOF' ... EOF",
+            "sba-write thought --text-file - <<'EOF' ... EOF",
             code=INVALID,
         )
     try:
@@ -105,7 +105,7 @@ def _text(path: str) -> str:
 
 def extract_main() -> None:
     p = _Parser(
-        prog="vault-extract",
+        prog="sba-extract",
         description="Extract an article, YouTube video, PDF or text file. Full text is saved to raw_path.",
     )
     p.add_argument("source", help="URL, or a file from the Telegram document cache")
@@ -120,7 +120,7 @@ def extract_main() -> None:
 
 
 def read_main() -> None:
-    p = _Parser(prog="vault-read", description="Read a note; returns text and hash.")
+    p = _Parser(prog="sba-read", description="Read a note; returns text and hash.")
     p.add_argument("path", help=PATH_HELP)
     a = p.parse_args()
     run_cli(lambda: vault.read(config(), a.path))
@@ -128,7 +128,7 @@ def read_main() -> None:
 
 def search_main() -> None:
     p = _Parser(
-        prog="vault-search",
+        prog="sba-search",
         description="Find notes containing all terms (`results`), plus notes related in meaning (`related`).",
     )
     p.add_argument("terms", nargs="+", help="words that must all appear in the note's path or text")
@@ -140,7 +140,7 @@ def search_main() -> None:
         query = " ".join(a.terms)
         out = vault.search(cfg, query, a.limit)
         # `results` stays exact (capture's "already captured?" check relies on it);
-        # the hybrid index adds `related` once vault-index has built it.
+        # the hybrid index adds `related` once sba-index has built it.
         if (cfg.state_dir / "search.sqlite").exists():
             from . import embed, search_index
 
@@ -155,7 +155,7 @@ def search_main() -> None:
 
 
 def write_main() -> None:
-    p = _Parser(prog="vault-write", description="The only way to change the vault.")
+    p = _Parser(prog="sba-write", description="The only way to change the vault.")
     sub = p.add_subparsers(dest="op", required=True, metavar="{create,append,replace,add-line,thought,list}")
     c = sub.add_parser("create", help="new note (fails if it exists)", description="Create a new note.")
     c.add_argument("path", help=PATH_HELP)
@@ -193,7 +193,7 @@ def write_main() -> None:
     ls = sub.add_parser(
         "list",
         help="add an item to a running list in 30-Resources/Lists/ (created if new)",
-        description="Add an item to a running list (deduplicated; a new list is personal). Then vault-commit.",
+        description="Add an item to a running list (deduplicated; a new list is personal). Then sba-commit.",
     )
     ls.add_argument("name", help="the list's name, e.g. 'Date places' (case does not matter)")
     ls.add_argument("item", help="the item, one line")
@@ -221,12 +221,12 @@ def write_main() -> None:
 
 def attach_main() -> None:
     p = _Parser(
-        prog="vault-attach",
-        description="Save a source's image (meta.image from vault-extract) into Sources/attachments/. "
+        prog="sba-attach",
+        description="Save a source's image (meta.image from sba-extract) into Sources/attachments/. "
         "Prints the ![[...]] embed to put in the source note.",
     )
-    p.add_argument("url", help="the image URL from vault-extract's meta.image")
-    p.add_argument("--id", required=True, help="the id that vault-extract printed for this source")
+    p.add_argument("url", help="the image URL from sba-extract's meta.image")
+    p.add_argument("--id", required=True, help="the id that sba-extract printed for this source")
     a = p.parse_args()
 
     def run() -> dict[str, Any]:
@@ -238,21 +238,21 @@ def attach_main() -> None:
 
 
 def commit_main() -> None:
-    p = _Parser(prog="vault-commit", description="Commit this capture's writes.")
+    p = _Parser(prog="sba-commit", description="Commit this capture's writes.")
     p.add_argument("message", help="one line describing the capture, e.g. 'Capture: <title>'")
     a = p.parse_args()
     run_cli(lambda: history.commit(config(), a.message))
 
 
 def undo_main() -> None:
-    p = _Parser(prog="vault-undo", description="Revert one agent commit.")
-    p.add_argument("commit", help="short hash from vault-commit's `commit` field")
+    p = _Parser(prog="sba-undo", description="Revert one agent commit.")
+    p.add_argument("commit", help="short hash from sba-commit's `commit` field")
     a = p.parse_args()
     run_cli(lambda: history.undo(config(), a.commit))
 
 
 def init_main() -> None:
-    _Parser(prog="vault-init", description="Create the vault's git history and seed _meta/.").parse_args()
+    _Parser(prog="sba-init", description="Create the vault's git history and seed _meta/.").parse_args()
 
     def run() -> dict[str, Any]:
         # Order: init first, so the root "Snapshot" commit is exactly the vault
@@ -260,7 +260,7 @@ def init_main() -> None:
         # created: False). The seeded notes do not exist at snapshot time, so
         # write's snapshot_path commits nothing for them (no Devices commit);
         # they are journaled and committed here as one agent commit, so they are
-        # tracked right away. Its trailer is `Sb-Agent: seed`, which vault-undo
+        # tracked right away. Its trailer is `Sb-Agent: seed`, which sba-undo
         # refuses (undoing it would delete _meta/). A rerun seeds nothing and
         # commits nothing. One lock spans all three steps.
         cfg = config()
@@ -274,7 +274,7 @@ def init_main() -> None:
 
 
 def transcribe_main() -> None:
-    p = _Parser(prog="sb-transcribe", description="Transcribe a voice note with the local service (Hermes' STT command).")
+    p = _Parser(prog="sba-transcribe", description="Transcribe a voice note with the local service (Hermes' STT command).")
     p.add_argument("audio", help="audio file (any format ffmpeg reads)")
     p.add_argument("--out", required=True, help="where to write the plain-text transcript")
     a = p.parse_args()
@@ -312,7 +312,7 @@ def stt_serve_main() -> None:
 def propose_hook_main() -> None:
     """Prints the hook's reply ({} or a block directive), exit 0. Any failure blocks the
     call (a block directive and exit HOOK_BLOCK): an unrecorded skill change must not run."""
-    _Parser(prog="sb-propose-hook", description="Hermes pre_tool_call hook: every skill_manage call becomes a proposal.").parse_args()
+    _Parser(prog="sba-propose-hook", description="Hermes pre_tool_call hook: every skill_manage call becomes a proposal.").parse_args()
     try:
         from . import proposals
 
@@ -340,7 +340,7 @@ def propose_hook_main() -> None:
 
 
 def proposals_main() -> None:
-    p = _Parser(prog="sb-proposals", description="Review Hermes' skill proposals.")
+    p = _Parser(prog="sba-proposals", description="Review Hermes' skill proposals.")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("list", help="pending proposals (default)")
     done = sub.add_parser("done", help="applied (by a commit to the skills)")
@@ -360,7 +360,7 @@ def proposals_main() -> None:
             proposals.require_owner(cfg)
             line = proposals.reminder(cfg)
         except ToolError as err:
-            print(f"sb-proposals: {err}", file=sys.stderr)
+            print(f"sba-proposals: {err}", file=sys.stderr)
             sys.exit(err.code)
         if line:
             print(line)
@@ -379,14 +379,14 @@ def proposals_main() -> None:
 
 
 def mcp_main() -> None:
-    """vault-mcp: the MCP server (a long-running service, not a JSON tool)."""
+    """sba-mcp: the MCP server (a long-running service, not a JSON tool)."""
     from . import mcp_server
 
     mcp_server.main()
 
 
 def index_main() -> None:
-    _Parser(prog="vault-index", description="Refresh the hybrid search index.").parse_args()
+    _Parser(prog="sba-index", description="Refresh the hybrid search index.").parse_args()
 
     def run() -> dict[str, Any]:
         from . import embed, search_index
@@ -404,7 +404,7 @@ def _inbox_cfg() -> Any:
 
 
 def inbox_main() -> None:
-    p = _Parser(prog="vault-inbox", description="The agents' inbox (_meta/inbox.md).")
+    p = _Parser(prog="sba-inbox", description="The agents' inbox (_meta/inbox.md).")
     sub = p.add_subparsers(dest="cmd", required=True)
     ls = sub.add_parser("list", help="pending items, oldest first")
     ls.add_argument("--kinds", help="comma-separated: fact,link,dump")
@@ -427,7 +427,7 @@ def inbox_main() -> None:
         try:
             ids = sorted(i["id"] for i in inbox.pending(config(), kinds))
         except ToolError as err:
-            print(f"vault-inbox: {err}", file=sys.stderr)
+            print(f"sba-inbox: {err}", file=sys.stderr)
             sys.exit(err.code)
         sys.stdout.write("".join(f"{i}\n" for i in ids))
         return
@@ -449,7 +449,7 @@ def inbox_main() -> None:
 
 
 def access_main() -> None:
-    p = _Parser(prog="vault-access", description="Mark a note shared or personal (only if it has no access yet).")
+    p = _Parser(prog="sba-access", description="Mark a note shared or personal (only if it has no access yet).")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("set")
     s.add_argument("path", help=PATH_HELP)
@@ -463,7 +463,7 @@ def access_main() -> None:
 
 
 def task_main() -> None:
-    p = _Parser(prog="vault-task", description="The owner's Nextcloud tasks, through vault-mcp.")
+    p = _Parser(prog="sba-task", description="The owner's Nextcloud tasks, through sba-mcp.")
     sub = p.add_subparsers(dest="cmd", required=True)
     add = sub.add_parser("add")
     add.add_argument("title")
@@ -492,7 +492,7 @@ def task_main() -> None:
 
 
 def lint_main() -> None:
-    _Parser(prog="vault-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
+    _Parser(prog="sba-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
 
     from . import lint
 

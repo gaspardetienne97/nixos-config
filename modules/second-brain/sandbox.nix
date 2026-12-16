@@ -1,5 +1,5 @@
-# Hardening shared by the Hermes gateway, second-brain-init and the
-# vault-mcp units (one list, no drift). It tightens the hermes-agent module's
+# Hardening shared by the Hermes gateway, sba-init and the
+# sba-mcp units (one list, no drift). It tightens the hermes-agent module's
 # own (ProtectSystem=strict, writable stateDir/workingDirectory,
 # ProtectHome=false); the terminal tool runs in the gateway's sandbox, so
 # these limits bind the agent too.
@@ -30,7 +30,7 @@
   # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
   # PostgreSQL, Avahi, CUPS), which no IP filter covers; `-` tolerates the
   # ones not running.
-  # /run/second-brain/stt.sock stays reachable: voice notes and videos.
+  # /run/sba/stt.sock stays reachable: voice notes and videos.
   InaccessiblePaths = [
     "-/run/tailscale"
     "-/run/postgresql"

@@ -1,11 +1,11 @@
 """One image per source (an article's lead image, a video's thumbnail), kept in the vault.
 
-The URL comes from vault-extract's meta.image, i.e. from the page: it is
+The URL comes from sba-extract's meta.image, i.e. from the page: it is
 fetched like any link (public addresses only, redirects checked) with a
 small size cap, and kept only if its bytes are an image every Obsidian
 client shows. The file is named after the extraction id, so capturing a
 source again reuses its image, and it is journaled like a note: the
-capture's commit includes it and vault-undo removes it.
+capture's commit includes it and sba-undo removes it.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _result(rel: str, size: int, existing: bool) -> dict[str, Any]:
 
 def attach(cfg: Config, url: str, rid: str) -> dict[str, Any]:
     if not EXTRACT_ID.fullmatch(rid):
-        raise ToolError("--id must be the 12-character id that vault-extract printed", code=INVALID)
+        raise ToolError("--id must be the 12-character id that sba-extract printed", code=INVALID)
     got = fetch(url, max_bytes=MAX_IMAGE_BYTES)
     ext = sniff(got.body)
     if ext is None:

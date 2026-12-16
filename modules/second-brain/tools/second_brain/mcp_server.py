@@ -1,4 +1,4 @@
-"""vault-mcp: the vault for every agent.
+"""sba-mcp: the vault for every agent.
 
 Over TCP (behind Caddy) every request needs a token: an Authentik JWT from a
 configured OAuth client, or a named static token. The client decides the
@@ -37,7 +37,7 @@ from .common import Config, ToolError, config
 
 WRITES_PER_10_MIN = 60
 LEEWAY = 30  # seconds of clock skew allowed on exp/iat
-USER_AGENT = "vault-mcp/1 (second-brain)"
+USER_AGENT = "sba-mcp/1 (second-brain)"
 SCOPES = ("personal", "work")
 INSTRUCTIONS = (
     "The owner's personal knowledge base. Call briefing() at the start of a session. "
@@ -144,7 +144,7 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             raise ValueError("the TCP server needs SB_MCP_ISSUER and SB_MCP_PUBLIC_URL")
         auth = AuthSettings(issuer_url=issuer, resource_server_url=public_url, validate_token_resource=False)
         verifier = Verifier(clients or {}, static_tokens)
-    app = MCPServer("vault", instructions=INSTRUCTIONS, auth=auth, token_verifier=verifier)
+    app = MCPServer("sba", title="Second Brain Assistant", instructions=INSTRUCTIONS, auth=auth, token_verifier=verifier)
     limit = limit or RateLimit()
     cached: dict[str, tasks.Store] = {}
     cache_lock = threading.Lock()

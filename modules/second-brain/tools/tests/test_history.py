@@ -671,7 +671,7 @@ def test_syncthing_ignore_file_is_not_versioned(cfg):
     assert tracked(cfg) == ["Welcome.md"]
 
 
-# --- per-writer journals (Phase 2: Hermes and vault-mcp share one history) ---
+# --- per-writer journals (Phase 2: Hermes and sba-mcp share one history) ---
 
 import dataclasses
 
@@ -684,7 +684,7 @@ def test_writers_keep_separate_journals(cfg):
     vault.create(cfg, "Sources/a.md", "hermes note\n")  # Hermes, not committed yet
     m = mcp_cfg(cfg)
     vault.create(m, "_meta/x.md", "---\nmaintained_by: agent\n---\nmcp\n")
-    done = history.commit(m, "MCP: x", client="vault-mcp (claude-app)")
+    done = history.commit(m, "MCP: x", client="sba (claude-app)")
     assert done["files"] == ["_meta/x.md"]  # Hermes's write stays out
     assert done["device_commit"] is None  # and is not taken for a device edit
     assert done["device_commit_after"] is None
@@ -715,8 +715,8 @@ def test_snapshot_leaves_another_writers_pending_write_alone(cfg):
 def test_client_trailer_is_recorded(cfg):
     m = mcp_cfg(cfg)
     vault.create(m, "_meta/y.md", "---\nmaintained_by: agent\n---\ny\n")
-    rev = history.commit(m, "MCP: y", client="vault-mcp-work\n(al)")["commit"]
-    assert history.commit_client(cfg, rev) == "vault-mcp-work (al)"
+    rev = history.commit(m, "MCP: y", client="sba-work\n(al)")["commit"]
+    assert history.commit_client(cfg, rev) == "sba-work (al)"
     vault.create(cfg, "Sources/b.md", "b\n")
     assert history.commit_client(cfg, history.commit(cfg, "Capture: b")["commit"]) is None
 

@@ -82,7 +82,7 @@ def create(
     if scope == WORK:
         t.add("categories", [WORK])
     cal = icalendar.Calendar()
-    cal.add("prodid", "-//second-brain//vault-mcp//EN")
+    cal.add("prodid", "-//second-brain//sba-mcp//EN")
     cal.add("version", "2.0")
     cal.add_component(t)
     store.add(cal.to_ical().decode())

@@ -1,6 +1,6 @@
 # Hermes on Telegram, ChatGPT Plus (openai-codex OAuth).
 # Enforcement is by construction: the unit's mounts decide what the agent can
-# write, config.yaml/.env are read-only inside the unit, and the vault-* tools
+# write, config.yaml/.env are read-only inside the unit, and the sba-* tools
 # are the only sanctioned writers (path policy + compare-and-swap + git).
 {
   config,
@@ -12,7 +12,7 @@ let
   cfg = config.modules.secondBrain;
   hcfg = config.services.hermes-agent;
   hermesHome = "${hcfg.stateDir}/.hermes";
-  stateDir = "${hcfg.stateDir}/second-brain";
+  stateDir = "${hcfg.stateDir}/sba";
   notesDir = "${hcfg.stateDir}/workspace/notes";
 
   sandbox = import ./sandbox.nix { inherit lib; };
@@ -22,17 +22,17 @@ let
       SB_VAULT_DIR = cfg.vaultDir;
       SB_STATE_DIR = stateDir;
       # Where the gateway caches Telegram attachments (doc_<hex>_<name>), with
-      # HERMES_HOME=<stateDir>/.hermes: the only local files vault-extract reads.
+      # HERMES_HOME=<stateDir>/.hermes: the only local files sba-extract reads.
       SB_DOCUMENT_DIR = "${hermesHome}/cache/documents";
       # Cap on audio sent to the transcription service (45 min).
       SB_WHISPER_MAX_SECONDS = "2700";
-      SB_STT_SOCKET = "/run/second-brain/stt.sock";
+      SB_STT_SOCKET = "/run/sba/stt.sock";
       # 52 min: see the timeout comment in stt.nix.
       SB_STT_TIMEOUT = "3120";
       SB_PRIVATE_FOLDERS = builtins.toJSON cfg.privateFolders;
     }
     // lib.optionalAttrs cfg.mcp.enable {
-      # Hybrid vault-search, and tasks through vault-mcp (mcp.nix).
+      # Hybrid sba-search, and tasks through sba-mcp (mcp.nix).
       SB_OLLAMA_SOCKET = cfg.mcp.ollamaSocket;
       SB_MCP_SOCKET = cfg.mcp.hermesSocket;
     };
@@ -43,7 +43,7 @@ in
     type = lib.types.package;
     readOnly = true;
     default = tools;
-    description = "The second-brain-tools package.";
+    description = "The sba-tools package.";
   };
 
   config = lib.mkIf cfg.enable {
@@ -64,11 +64,11 @@ in
 
       environment = {
         # Hermes' own file tools may only write its state; the vault changes
-        # only through vault-write.
+        # only through sba-write.
         HERMES_WRITE_SAFE_ROOT = hcfg.stateDir;
       };
       # TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, TELEGRAM_HOME_CHANNEL.
-      environmentFiles = [ config.sops.secrets."second-brain/telegram_env".path ];
+      environmentFiles = [ config.sops.secrets."sba/telegram_env".path ];
 
       settings = {
         # config.yaml is Nix-managed, so `hermes model` cannot persist a choice.
@@ -95,7 +95,7 @@ in
             "hermes gateway*"
             "sudo *"
             "systemctl *"
-            # History is the undo mechanism; only vault-commit/vault-undo touch it.
+            # History is the undo mechanism; only sba-commit/sba-undo touch it.
             "git *"
             "*vault.git*"
           ];
@@ -136,16 +136,16 @@ in
         # Voice notes go through the same local service as videos (Parakeet,
         # Whisper on the P2000 for other languages). No {language}: Hermes
         # defaults it to "en", which would force Parakeet.
-        # If sb-transcribe fails (service down), Hermes falls back to its own
+        # If sba-transcribe fails (service down), Hermes falls back to its own
         # CPU Whisper (stt.local); final refusals (unusable, too long) exit 0
         # with a note, so they don't fall back.
         stt = {
           provider = "local-asr";
           providers.local-asr = {
             type = "command";
-            command = "${tools}/bin/sb-transcribe {input_path} --out {output_path}";
+            command = "${tools}/bin/sba-transcribe {input_path} --out {output_path}";
             format = "txt";
-            # Hermes' command timeout only resets on output, and sb-transcribe
+            # Hermes' command timeout only resets on output, and sba-transcribe
             # prints nothing until done: 3300 s sits just above the client's
             # SB_STT_TIMEOUT (3120 s), so the client's error wins.
             timeout = 3300;
@@ -154,11 +154,11 @@ in
         };
 
         # Hermes' self-edits to skills become proposals for review
-        # (sb-proposals) instead of changes. fail_closed: a broken hook blocks.
+        # (sba-proposals) instead of changes. fail_closed: a broken hook blocks.
         hooks.pre_tool_call = [
           {
             matcher = "skill_manage";
-            command = "${tools}/bin/sb-propose-hook";
+            command = "${tools}/bin/sba-propose-hook";
             timeout = 10;
             fail_closed = true;
           }
@@ -170,7 +170,7 @@ in
       };
     };
 
-    sops.secrets."second-brain/telegram_env" = {
+    sops.secrets."sba/telegram_env" = {
       mode = "0400";
       restartUnits = [ "hermes-agent.service" ];
     };
@@ -184,7 +184,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d ${stateDir} 0750 ${hcfg.user} ${hcfg.group} - -"
-      # The capture skill writes a fresh text file here per vault-write and
+      # The capture skill writes a fresh text file here per sba-write and
       # never reuses one; without pruning they pile up (and get backed up).
       # The age field makes systemd-tmpfiles-clean delete files older than 7d.
       "d ${notesDir} 0750 ${hcfg.user} ${hcfg.group} 7d"
@@ -193,7 +193,7 @@ in
     # Git history + the _meta seed, before the gateway starts. It runs git
     # on a git dir the agent can write (config, attributes), so it gets the
     # agent's sandbox plus no network and a read-only system.
-    systemd.services.second-brain-init = {
+    systemd.services.sba-init = {
       description = "Create the vault's git history";
       wantedBy = [ "multi-user.target" ];
       before = [ "hermes-agent.service" ];
@@ -202,7 +202,7 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         User = hcfg.user;
-        ExecStart = "${tools}/bin/vault-init";
+        ExecStart = "${tools}/bin/sba-init";
         PrivateNetwork = true;
         RestrictAddressFamilies = [ "AF_UNIX" ];
         ProtectSystem = "strict";
@@ -219,7 +219,7 @@ in
     # (where `--script` must point) and the job, created once. The gateway
     # runs it; `--no-agent` delivers the script's stdout verbatim (empty:
     # nothing sent).
-    systemd.services.second-brain-cron = {
+    systemd.services.sba-cron = {
       description = "Second-brain Hermes cron jobs";
       wantedBy = [ "multi-user.target" ];
       after = [ "hermes-agent.service" ];
@@ -228,13 +228,17 @@ in
       path = [ hcfg.package ];
       script = ''
         install -D -m 0755 ${pkgs.writeShellScript "proposals-reminder.sh" ''
-          exec ${tools}/bin/sb-proposals reminder
+          exec ${tools}/bin/sba-proposals reminder
         ''} "$HERMES_HOME/scripts/proposals-reminder.sh"
         # Listed first (set -e stops here on error) so a failed list never
         # creates a duplicate job.
         jobs=$(hermes cron list --all)
-        if ! grep -q 'sb-proposals' <<<"$jobs"; then
-          hermes cron create '0 9 * * 6' --name sb-proposals --no-agent \
+        # Before the sba rename (2026-12-16) the reminder was "sb-proposals".
+        if grep -q 'sb-proposals' <<<"$jobs"; then
+          hermes cron remove sb-proposals
+        fi
+        if ! grep -q 'sba-proposals' <<<"$jobs"; then
+          hermes cron create '0 9 * * 6' --name sba-proposals --no-agent \
             --script proposals-reminder.sh --deliver telegram
         fi
       ''
@@ -243,15 +247,15 @@ in
         # monitor script's output is stable, so an unchanged queue skips the
         # agent. Both report only failures to Telegram.
         install -D -m 0755 ${pkgs.writeShellScript "inbox-queue.sh" ''
-          exec ${tools}/bin/vault-inbox list --kinds link,dump --ids-only
+          exec ${tools}/bin/sba-inbox list --kinds link,dump --ids-only
         ''} "$HERMES_HOME/scripts/inbox-queue.sh"
-        if ! grep -q 'sb-sweep' <<<"$jobs"; then
-          hermes cron create '*/15 * * * *' 'Run the sweep skill.' --name sb-sweep \
+        if ! grep -q 'sba-sweep' <<<"$jobs"; then
+          hermes cron create '*/15 * * * *' 'Run the sweep skill.' --name sba-sweep \
             --skill sweep --skill capture --monitor-script inbox-queue.sh \
             --deliver local --failure-deliver telegram
         fi
-        if ! grep -q 'sb-librarian' <<<"$jobs"; then
-          hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sb-librarian \
+        if ! grep -q 'sba-librarian' <<<"$jobs"; then
+          hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
             --skill librarian --skill capture --deliver local --failure-deliver telegram
         fi
       '';
@@ -270,9 +274,9 @@ in
     };
 
     systemd.services.hermes-agent.serviceConfig = sandbox // {
-      # vault-mcp runs as the same user: its credentials (the Nextcloud app
+      # sba-mcp runs as the same user: its credentials (the Nextcloud app
       # password) are 0500 and its own, but hide them from the agent anyway.
-      InaccessiblePaths = sandbox.InaccessiblePaths ++ [ "-/run/credentials/vault-mcp.service" ];
+      InaccessiblePaths = sandbox.InaccessiblePaths ++ [ "-/run/credentials/sba-mcp.service" ];
       ReadOnlyPaths = [
         "${hermesHome}/config.yaml"
         "${hermesHome}/.env"

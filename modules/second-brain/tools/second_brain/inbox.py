@@ -2,7 +2,7 @@
 librarian into notes, lists and tasks, then archived verbatim.
 
     - 2026-12-14 21:03 · personal · claude-app · fact · topic: guitars · <text>
-    - 2026-12-14 21:05 · work · vault-mcp-work (al) · link · https://… · <comment>
+    - 2026-12-14 21:05 · work · sba-work (al) · link · https://… · <comment>
 
 An item's id is the first 10 hex characters of its line's SHA-256: stable
 while the line exists. The text is last and kept as sent (on one line), so it

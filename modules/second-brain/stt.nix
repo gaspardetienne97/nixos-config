@@ -100,7 +100,7 @@ in
       type = lib.types.package;
       readOnly = true;
       default = sttServer;
-      description = "second-brain-tools built with the transcription engines (CUDA ctranslate2).";
+      description = "sba-tools built with the transcription engines (CUDA ctranslate2).";
     };
     models = lib.mkOption {
       type = lib.types.attrsOf lib.types.package;
@@ -118,11 +118,11 @@ in
       }
     ];
 
-    systemd.sockets.second-brain-stt = {
+    systemd.sockets.sba-stt = {
       description = "Second-brain transcription socket";
       wantedBy = [ "sockets.target" ];
       socketConfig = {
-        ListenStream = "/run/second-brain/stt.sock";
+        ListenStream = "/run/sba/stt.sock";
         Accept = true;
         # A voice note can run while a long video transcribes.
         MaxConnections = 2;
@@ -132,7 +132,7 @@ in
       };
     };
 
-    systemd.services."second-brain-stt@" = {
+    systemd.services."sba-stt@" = {
       description = "Second-brain transcription (one request)";
       # Instances killed by RuntimeMaxSec or the OOM killer don't pile up in
       # `systemctl --failed` (the journal keeps their logs).
@@ -145,7 +145,7 @@ in
         HOME = "/tmp"; # DynamicUser has no home; any library cache lands in PrivateTmp
       };
       serviceConfig = {
-        ExecStart = "${sttServer}/bin/sb-stt-serve";
+        ExecStart = "${sttServer}/bin/sba-stt-serve";
         StandardInput = "socket";
         StandardOutput = "socket";
         StandardError = "journal";

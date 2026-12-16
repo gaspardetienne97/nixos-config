@@ -232,7 +232,7 @@ def extract_video(url: str, cfg: Config) -> dict[str, Any]:
     # The API first: an unwatchable video fails here without spending a yt-dlp call.
     got, captions, rolling = api_transcript(vid), "youtube-transcript-api", False
     info = _metadata(url)
-    with tempfile.TemporaryDirectory(prefix="sb-video-") as d:
+    with tempfile.TemporaryDirectory(prefix="sba-video-") as d:
         tmp = Path(d)
         if not got:
             got, captions, rolling = _ytdlp_captions(url, info, tmp), "yt-dlp", True

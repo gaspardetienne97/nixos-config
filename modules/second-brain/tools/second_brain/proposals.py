@@ -1,9 +1,9 @@
 """Hermes' skill self-edits become proposals for the owner instead of changes.
 
-Hermes runs `sb-propose-hook` before every skill_manage call (a pre_tool_call
+Hermes runs `sba-propose-hook` before every skill_manage call (a pre_tool_call
 shell hook, fail_closed). skill_manage only changes skills (reading is skill_view /
 skills_list), so every call, whatever its shape, is appended to proposals.jsonl and
-blocked. `sb-proposals` lists what is pending (identical repeats merged) and
+blocked. `sba-proposals` lists what is pending (identical repeats merged) and
 records decisions in proposals-decisions.jsonl. Both files are append-only.
 """
 
@@ -47,7 +47,7 @@ def require_owner(cfg: Config) -> None:
             name = pwd.getpwuid(owner).pw_name
         except KeyError:
             name = str(owner)
-        raise ToolError(f"run as the state directory's owner: sudo -u {name} sb-proposals ...", code=INVALID)
+        raise ToolError(f"run as the state directory's owner: sudo -u {name} sba-proposals ...", code=INVALID)
 
 
 def _read(path: Path) -> list[dict[str, Any]]:
@@ -177,4 +177,4 @@ def reminder(cfg: Config) -> str:
     if not n:
         return ""
     noun, verb = ("proposal", "is") if n == 1 else ("proposals", "are")
-    return f"{n} Hermes skill {noun} {verb} waiting for review (sb-proposals)."
+    return f"{n} Hermes skill {noun} {verb} waiting for review (sba-proposals)."

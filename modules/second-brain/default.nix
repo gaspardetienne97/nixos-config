@@ -13,7 +13,7 @@
   ];
 
   options.modules.secondBrain = {
-    enable = lib.mkEnableOption "the second-brain agent";
+    enable = lib.mkEnableOption "the Second Brain Assistant (sba)";
 
     vaultDir = lib.mkOption {
       type = lib.types.strMatching "/[^ ]*[^/]";
@@ -37,18 +37,18 @@
     };
 
     mcp = {
-      enable = lib.mkEnableOption "vault-mcp, the vault for every agent (Phase 2)";
+      enable = lib.mkEnableOption "sba-mcp, the vault for every agent (Phase 2)";
       ollamaSocket = lib.mkOption {
         type = lib.types.str;
-        default = "/run/ollama-embed/ollama.sock";
+        default = "/run/sba/embed.sock";
         readOnly = true;
         description = "Unix-socket proxy to Ollama (the sandboxes deny TCP to loopback).";
       };
       hermesSocket = lib.mkOption {
         type = lib.types.str;
-        default = "/run/vault-mcp/hermes.sock";
+        default = "/run/sba/mcp/hermes.sock";
         readOnly = true;
-        description = "vault-mcp's local socket: personal scope, no token, group hermes.";
+        description = "sba-mcp's local socket: personal scope, no token, group hermes.";
       };
     };
   };

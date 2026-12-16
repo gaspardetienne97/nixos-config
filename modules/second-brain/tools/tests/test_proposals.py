@@ -164,6 +164,6 @@ def test_deciding_twice(cfg):
 def test_reminder(cfg):
     assert proposals.reminder(cfg) == ""
     proposals.hook(cfg, _event(), NOW)
-    assert proposals.reminder(cfg) == "1 Hermes skill proposal is waiting for review (sb-proposals)."
+    assert proposals.reminder(cfg) == "1 Hermes skill proposal is waiting for review (sba-proposals)."
     proposals.hook(cfg, _event(old_string="z"), NOW)
     assert proposals.reminder(cfg).startswith("2 Hermes skill proposals are")

@@ -26,7 +26,7 @@ RECENT_MAX = 50
 
 @dataclass(frozen=True)
 class Caller:
-    client: str  # OAuth client or bearer-token name, e.g. "vault-mcp-work"
+    client: str  # OAuth client or bearer-token name, e.g. "sba-work"
     scope: Literal["personal", "work"]
     agent: str | None = None  # self-reported, e.g. "al": recorded, never trusted for access
 

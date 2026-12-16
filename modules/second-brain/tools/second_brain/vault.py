@@ -3,7 +3,7 @@
 Paths are vault-relative POSIX strings. Every mutation holds the vault lock
 (history.locked) from its compare-and-swap check to its journal entry. Every
 successful write is recorded in the pending-paths journal as a JSON line
-{"path": ..., "post": <git blob of the exact bytes written>}; vault-commit
+{"path": ..., "post": <git blob of the exact bytes written>}; sba-commit
 turns the journal into one agent commit.
 """
 

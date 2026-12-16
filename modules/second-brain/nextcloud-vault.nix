@@ -2,8 +2,8 @@
 # the desktop client on the Mac). The vault stays where it is and is mounted
 # into my Nextcloud account as local External Storage at /Obsidian.
 #
-# Nextcloud does not notice files written behind its back, so vault-commit
-# and vault-undo touch a request file; a path unit then runs `occ files:scan`
+# Nextcloud does not notice files written behind its back, so sba-commit
+# and sba-undo touch a request file; a path unit then runs `occ files:scan`
 # on the mount. A 15-minute timer catches anything else.
 {
   config,
@@ -16,7 +16,7 @@ let
   occ = lib.getExe config.services.nextcloud.occ;
   mountPoint = "/Obsidian";
   user = lib.escapeShellArg cfg.nextcloudUser;
-  scanRequest = "${config.services.hermes-agent.stateDir}/second-brain/nextcloud-scan-request";
+  scanRequest = "${config.services.hermes-agent.stateDir}/sba/nextcloud-scan-request";
   findMount = ''${occ} files_external:list --output=json | jq -r '.[] | select(.mount_point == "${mountPoint}") | .mount_id' | head -n1'';
 in
 {
@@ -34,9 +34,9 @@ in
     users.users.nextcloud.extraGroups = [ "vault" ];
     # php-fpm keeps the groups it started with; restart it once so Nextcloud
     # can read the vault. (occ and nextcloud-cron start fresh every run.)
-    systemd.services.phpfpm-nextcloud.restartTriggers = [ "second-brain-vault-group" ];
+    systemd.services.phpfpm-nextcloud.restartTriggers = [ "sba-vault-group" ];
 
-    systemd.services.nextcloud-vault-mount = {
+    systemd.services.sba-nextcloud-mount = {
       description = "Mount the Obsidian vault into Nextcloud";
       wantedBy = [ "multi-user.target" ];
       after = [ "nextcloud-setup.service" ];
@@ -74,9 +74,9 @@ in
       '';
     };
 
-    systemd.services.second-brain-nextcloud-scan = {
+    systemd.services.sba-nextcloud-scan = {
       description = "Tell Nextcloud about vault changes made on the server";
-      after = [ "nextcloud-vault-mount.service" ];
+      after = [ "sba-nextcloud-mount.service" ];
       serviceConfig = {
         Type = "oneshot";
         User = "nextcloud";
@@ -84,12 +84,12 @@ in
       script = "${occ} files:scan --path=${lib.escapeShellArg "/${cfg.nextcloudUser}/files${mountPoint}"}";
     };
 
-    systemd.paths.second-brain-nextcloud-scan = {
+    systemd.paths.sba-nextcloud-scan = {
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathChanged = scanRequest;
     };
 
-    systemd.timers.second-brain-nextcloud-scan = {
+    systemd.timers.sba-nextcloud-scan = {
       wantedBy = [ "timers.target" ];
       timerConfig.OnCalendar = "*:0/15";
     };

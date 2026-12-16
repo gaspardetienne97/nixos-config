@@ -121,7 +121,7 @@ def _handle(inp: BinaryIO, make_engines: Callable[[], Engines]) -> dict:
         header = stt.decode_header(line)
     except ValueError as err:
         raise Failure("bad_request", str(err)) from None
-    with tempfile.TemporaryDirectory(prefix="sb-stt-") as d:
+    with tempfile.TemporaryDirectory(prefix="sba-stt-") as d:
         raw, wav = Path(d) / "audio", Path(d) / "audio.wav"
         if _copy_limited(inp, raw, MAX_AUDIO_BYTES) == 0:
             raise Failure("bad_request", "no audio")
@@ -199,14 +199,14 @@ class RealEngines:
             try:
                 self._load_whisper("cuda")
             except (RuntimeError, ValueError, OSError) as err:
-                print(f"sb-stt: CUDA unavailable ({err}); Whisper on the CPU", file=sys.stderr)
+                print(f"sba-stt: CUDA unavailable ({err}); Whisper on the CPU", file=sys.stderr)
                 self._load_whisper("cpu")
         try:
             return fn(self._whisper)
         except RuntimeError as err:
             if self._device != "cuda":
                 raise
-            print(f"sb-stt: CUDA failed ({err}); retrying on the CPU", file=sys.stderr)
+            print(f"sba-stt: CUDA failed ({err}); retrying on the CPU", file=sys.stderr)
             self._load_whisper("cpu")
             return fn(self._whisper)
 
@@ -233,7 +233,7 @@ class RealEngines:
 
         language, _prob, _all = self._with_whisper(detect)
         # The journal line Task 13 times voice notes by (model load included).
-        print(f"sb-stt: detected {language} in {time.monotonic() - started:.1f} s on {self._device}", file=sys.stderr)
+        print(f"sba-stt: detected {language} in {time.monotonic() - started:.1f} s on {self._device}", file=sys.stderr)
         return language
 
     def whisper(self, wav: Path, language: str | None) -> tuple[list[Cue], str, str]:
@@ -256,7 +256,7 @@ class RealEngines:
 
 
 def main() -> None:
-    """sb-stt-serve: the connection is stdin/stdout (StandardInput=socket)."""
+    """sba-stt-serve: the connection is stdin/stdout (StandardInput=socket)."""
     cfg = ServerConfig.from_env()
     # The reply gets a private copy of the socket; fd 1 becomes stderr, so anything native
     # code (CUDA, cuDNN) prints to stdout lands in the journal instead of the reply.

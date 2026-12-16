@@ -82,10 +82,10 @@ let
     in
     {
       # Personal scope: the phone apps and the owner's own machines. The
-      # client ids are pinned: vault-mcp maps each to its scope (mcp.nix).
-      vault-mcp = mcpProvider {
-        appName = "Vault MCP";
-        clientId = "vault-mcp";
+      # client ids are pinned: sba-mcp maps each to its scope (mcp.nix).
+      sba = mcpProvider {
+        appName = "Second Brain Assistant";
+        clientId = "sba";
         redirectUris = claudeApps ++ [
           # ChatGPT gives each connector its own callback (seen in the Phase 2
           # spike); its form shows it before the connector is created. Safe as a
@@ -98,18 +98,18 @@ let
         ];
       };
       # Work scope: the work Mac's agents (Claude Code, Codex, Al) see only
-      # shared notes. Table-only: it shares vault-mcp's subdomain, so it has
+      # shared notes. Table-only: it shares sba's subdomain, so it has
       # no registry entry. Public (PKCE, no secret): Codex would keep a secret
       # in plain text in ~/.codex/config.toml (seen in the Phase 2 spike).
       # Without a secret, any web app could be set up with this client id, so
       # codes only go to a local listener (the CLIs), and the consent page
       # makes a stray sign-in link visible instead of silently approved.
-      vault-mcp-work = mcpProvider {
-        appName = "Vault MCP (work)";
-        clientId = "vault-mcp-work";
+      sba-work = mcpProvider {
+        appName = "Second Brain Assistant (work)";
+        clientId = "sba-work";
         clientType = "public";
         authorizationFlow = "default-provider-authorization-explicit-consent";
-        launchUrl = "https://mcp.${domain}/";
+        launchUrl = "https://sba.${domain}/";
         icon = "obsidian.png";
         groups = [ "homelab-admin" ];
         redirectUris = [ localCallback ];

@@ -7,8 +7,8 @@ import pytest
 from second_brain import api, history, inbox, vault
 from second_brain.common import INVALID, ToolError
 
-ME = api.Caller("vault-mcp", "personal")
-WORK = api.Caller("vault-mcp-work", "work", agent="al")
+ME = api.Caller("sba", "personal")
+WORK = api.Caller("sba-work", "work", agent="al")
 SHARED = "---\naccess: shared\n---\n"
 
 
@@ -29,7 +29,7 @@ def test_work_is_forced_to_work_scope(cfg):
     vault.seed_meta(cfg)
     api.remember(cfg, WORK, "Prefers small PRs.", scope="personal")
     [item] = inbox.pending(cfg)
-    assert item["scope"] == "work" and item["client"] == "vault-mcp-work (al)"
+    assert item["scope"] == "work" and item["client"] == "sba-work (al)"
 
 
 def test_every_write_commits_with_the_client(cfg):
@@ -40,7 +40,7 @@ def test_every_write_commits_with_the_client(cfg):
         api.dump(cfg, ME, "thoughts", scope="personal"),
         api.add_to_list(cfg, ME, "Books", "Piranesi"),
     ):
-        assert out["commit"] and history.commit_client(cfg, out["commit"]) == "vault-mcp"
+        assert out["commit"] and history.commit_client(cfg, out["commit"]) == "sba"
 
 
 def test_a_duplicate_list_item_makes_no_commit(cfg):
@@ -117,9 +117,9 @@ def test_recent(cfg):
 
 
 def test_agent_names_are_checked():
-    assert api.with_agent(ME, "claude-code").label == "vault-mcp (claude-code)"
+    assert api.with_agent(ME, "claude-code").label == "sba (claude-code)"
     with pytest.raises(ToolError):
-        api.with_agent(ME, "x)\nSb-Client: vault-mcp")
+        api.with_agent(ME, "x)\nSb-Client: sba-mcp")
 
 
 def test_no_write_takes_a_path():
