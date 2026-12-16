@@ -87,7 +87,13 @@ let
         appName = "Vault MCP";
         clientId = "vault-mcp";
         redirectUris = claudeApps ++ [
-          "https://chatgpt.com/connector_platform_oauth_redirect"
+          # ChatGPT gives each connector its own callback (seen in the Phase 2
+          # spike); its form shows it before the connector is created. Safe as a
+          # pattern: setting up a connector still takes this client's secret.
+          {
+            mode = "regex";
+            url = ''https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+'';
+          }
           localCallback
         ];
       };
