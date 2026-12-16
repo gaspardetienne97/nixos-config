@@ -43,7 +43,7 @@ def tracked(cfg):
 def test_every_console_script_resolves_to_a_cli_function():
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
-    assert len(scripts) == 12
+    assert len(scripts) == 17
     for name, target in scripts.items():
         module, func = target.split(":")
         assert module == "second_brain.cli", name
@@ -438,3 +438,92 @@ def test_proposals_without_a_state_dir_skips_the_owner_check(monkeypatch, capsys
     monkeypatch.setattr(os, "geteuid", lambda: 12345)
     code, out = run(monkeypatch, capsys, cfg, ["sb-proposals"])
     assert (code, out) == (0, {"pending": []})
+
+
+# --- Phase 2 CLIs ---------------------------------------------------------------
+
+
+def test_inbox_cli(monkeypatch, capsys, cfg):
+    from second_brain import inbox, vault
+
+    vault.seed_meta(cfg)
+    code, out = run(monkeypatch, capsys, cfg, ["vault-inbox", "add", "--kind", "fact", "--scope", "personal",
+                                               "--topic", "music", "--text-file", "-"], stdin=b"Plays a Telecaster.\n")  # fmt: skip
+    assert code == 0 and out["commit"] and history.commit_client(cfg, out["commit"]) == "hermes"
+    vault.write(cfg, "Sources/pending.md", "a librarian edit, not committed yet\n")
+    code, out = run(monkeypatch, capsys, cfg, ["vault-inbox", "list"])
+    assert [i["text"] for i in out["items"]] == ["Plays a Telecaster."]
+    item = out["items"][0]["id"]
+    monkeypatch.setattr(sys, "argv", ["vault-inbox", "list", "--ids-only"])
+    cli.inbox_main()
+    assert capsys.readouterr().out == f"{item}\n"
+    code, out = run(monkeypatch, capsys, cfg, ["vault-inbox", "done", item, "--outcome", "-> [[About me]]"])
+    assert code == 0 and out["done"] == [item]
+    assert "Sources/pending.md" not in out["files"]  # the inbox journal only
+    assert inbox.pending(cfg) == []
+    code, out = run(monkeypatch, capsys, cfg, ["vault-inbox", "done", "0123456789", "--outcome", "x"])
+    assert code == INVALID
+
+
+def test_access_cli(monkeypatch, capsys, cfg):
+    from second_brain import vault
+
+    vault.create(cfg, "30-Resources/n.md", "# n\n")
+    h = vault.read(cfg, "30-Resources/n.md")["hash"]
+    code, out = run(monkeypatch, capsys, cfg, ["vault-access", "set", "30-Resources/n.md", "shared", "--expect", h])
+    assert code == 0 and vault.frontmatter(vault.current(cfg, "30-Resources/n.md"))["access"] == "shared"
+
+
+def test_search_keeps_exact_results_and_adds_related(monkeypatch, capsys, cfg):
+    from second_brain import search_index, vault
+
+    vault.create(cfg, "Sources/2026-12-01 Video.md", "# v\nsource_url: https://youtu.be/abc123XYZ00\n")
+    vault.create(cfg, "30-Resources/Guitars.md", "# Guitars\nTelecaster notes.\n")
+    code, out = run(monkeypatch, capsys, cfg, ["vault-search", "--", "zzzNoSuchId"])
+    assert code == 0 and out["results"] == [] and "related" not in out
+    search_index.refresh(cfg, None)
+    code, out = run(monkeypatch, capsys, cfg, ["vault-search", "--", "zzzNoSuchId"])
+    assert out["results"] == []  # exact stays exact: no false "already captured"
+    code, out = run(monkeypatch, capsys, cfg, ["vault-search", "telecaster"])
+    assert [r["path"] for r in out["results"]] == ["30-Resources/Guitars.md"]
+    assert [r["path"] for r in out["related"]] == ["30-Resources/Guitars.md"]
+
+
+def test_task_cli_through_the_local_socket(monkeypatch, capsys, cfg, tmp_path):
+    import threading
+    import time
+
+    import uvicorn
+
+    from second_brain import mcp_server
+    from tests.test_tasks import FakeStore
+
+    sock = tmp_path / "mcp.sock"
+    store = FakeStore()
+    app = mcp_server.local_app(cfg, store=lambda: store)
+    server = mcp_server._Server(uvicorn.Config(app, uds=str(sock), log_level="warning"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    try:
+        monkeypatch.setenv("SB_MCP_SOCKET", str(sock))
+        code, out = run(monkeypatch, capsys, cfg, ["vault-task", "add", "Call the luthier", "--due", "2026-12-19"])
+        assert code == 0 and out["title"] == "Call the luthier" and out["scope"] == "personal", out
+        code, out = run(monkeypatch, capsys, cfg, ["vault-task", "list"])
+        assert [x["title"] for x in out["tasks"]] == ["Call the luthier"]
+        code, out = run(monkeypatch, capsys, cfg, ["vault-task", "done", out["tasks"][0]["id"], "--note", "booked"])
+        assert code == 0 and out["done"] is True
+        code, out = run(monkeypatch, capsys, cfg, ["vault-task", "add", "x", "--due", "tomorrow"])
+        assert code == 1 and "YYYY-MM-DD" in out["error"]
+    finally:
+        server.should_exit = True
+        t.join(5)
+
+
+def test_task_cli_without_a_socket(monkeypatch, capsys, cfg):
+    monkeypatch.delenv("SB_MCP_SOCKET", raising=False)
+    code, out = run(monkeypatch, capsys, cfg, ["vault-task", "list"])
+    assert code == 1 and "SB_MCP_SOCKET" in out["error"]

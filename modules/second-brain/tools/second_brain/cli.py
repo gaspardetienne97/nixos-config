@@ -7,6 +7,7 @@ is read inside run_cli, so a bad SB_* variable is a JSON error, not a traceback.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 import traceback
@@ -126,11 +127,31 @@ def read_main() -> None:
 
 
 def search_main() -> None:
-    p = _Parser(prog="vault-search", description="Find notes containing all terms.")
+    p = _Parser(
+        prog="vault-search",
+        description="Find notes containing all terms (`results`), plus notes related in meaning (`related`).",
+    )
     p.add_argument("terms", nargs="+", help="words that must all appear in the note's path or text")
     p.add_argument("--limit", type=_positive, default=30, help="most results to return (default 30)")
     a = p.parse_args()
-    run_cli(lambda: vault.search(config(), " ".join(a.terms), a.limit))
+
+    def run() -> dict[str, Any]:
+        cfg = config()
+        query = " ".join(a.terms)
+        out = vault.search(cfg, query, a.limit)
+        # `results` stays exact (capture's "already captured?" check relies on it);
+        # the hybrid index adds `related` once vault-index has built it.
+        if (cfg.state_dir / "search.sqlite").exists():
+            from . import embed, search_index
+
+            try:
+                hybrid = search_index.query(cfg, query, "personal", embed.from_config(cfg), limit=10)
+                out["related"] = [{"path": r["path"], "lines": [r["snippet"]]} for r in hybrid["results"]]
+            except ToolError:
+                pass
+        return out
+
+    run_cli(run)
 
 
 def write_main() -> None:
@@ -341,5 +362,118 @@ def proposals_main() -> None:
         if a.cmd == "reject":
             return proposals.decide(cfg, a.id, "rejected", a.reason, now)
         return {"pending": proposals.pending(cfg)}
+
+    run_cli(run)
+
+
+def mcp_main() -> None:
+    """vault-mcp: the MCP server (a long-running service, not a JSON tool)."""
+    from . import mcp_server
+
+    mcp_server.main()
+
+
+def index_main() -> None:
+    _Parser(prog="vault-index", description="Refresh the hybrid search index.").parse_args()
+
+    def run() -> dict[str, Any]:
+        from . import embed, search_index
+
+        cfg = config()
+        return search_index.refresh(cfg, embed.from_config(cfg))
+
+    run_cli(run)
+
+
+def _inbox_cfg() -> Any:
+    # Inbox commits are immediate and take only inbox writes, never a librarian
+    # edit still in progress in Hermes's own journal.
+    return dataclasses.replace(config(), writer="inbox")
+
+
+def inbox_main() -> None:
+    p = _Parser(prog="vault-inbox", description="The agents' inbox (_meta/inbox.md).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    ls = sub.add_parser("list", help="pending items, oldest first")
+    ls.add_argument("--kinds", help="comma-separated: fact,link,dump")
+    ls.add_argument("--ids-only", action="store_true", help="one sorted id per line (plain text, for monitors)")
+    done = sub.add_parser("done", help="file items: move them to the archive with the outcome, and commit")
+    done.add_argument("ids", nargs="+")
+    done.add_argument("--outcome", required=True, help="where it went, e.g. '-> [[About me]]'")
+    add = sub.add_parser("add", help="add an item (Hermes's own), and commit")
+    add.add_argument("--kind", required=True, choices=["fact", "link", "dump"])
+    add.add_argument("--scope", required=True, choices=["personal", "work"])
+    add.add_argument("--topic")
+    add.add_argument("--url")
+    add.add_argument("--text-file", required=True, help="a file or - for stdin")
+    a = p.parse_args()
+
+    from . import inbox
+
+    kinds = set(a.kinds.split(",")) if a.cmd == "list" and a.kinds else None
+    if a.cmd == "list" and a.ids_only:
+        try:
+            ids = sorted(i["id"] for i in inbox.pending(config(), kinds))
+        except ToolError as err:
+            print(f"vault-inbox: {err}", file=sys.stderr)
+            sys.exit(err.code)
+        sys.stdout.write("".join(f"{i}\n" for i in ids))
+        return
+
+    def run() -> Any:
+        if a.cmd == "list":
+            return {"items": inbox.pending(config(), kinds)}
+        cfg = _inbox_cfg()
+        with history.locked(cfg):
+            if a.cmd == "done":
+                out = inbox.done(cfg, a.ids, a.outcome)
+                return {**out, **history.commit(cfg, f"Inbox: filed {len(out['done'])}", client="hermes")}
+            item = inbox.add(
+                cfg, kind=a.kind, text=_text(a.text_file), scope=a.scope, client="hermes", topic=a.topic, url=a.url
+            )
+            return {**item, **history.commit(cfg, f"Inbox: {a.kind} from hermes", client="hermes")}
+
+    run_cli(run)
+
+
+def access_main() -> None:
+    p = _Parser(prog="vault-access", description="Mark a note shared or personal (only if it has no access yet).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("set")
+    s.add_argument("path", help=PATH_HELP)
+    s.add_argument("value", choices=["shared", "personal"])
+    s.add_argument("--expect", required=True, help=EXPECT_HELP)
+    a = p.parse_args()
+
+    from . import access
+
+    run_cli(lambda: access.set_access(config(), a.path, a.value, a.expect))
+
+
+def task_main() -> None:
+    p = _Parser(prog="vault-task", description="The owner's Nextcloud tasks, through vault-mcp.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    add = sub.add_parser("add")
+    add.add_argument("title")
+    add.add_argument("--notes", default="")
+    add.add_argument("--due", help="YYYY-MM-DD")
+    add.add_argument("--scope", default="personal", choices=["personal", "work"])
+    ls = sub.add_parser("list")
+    ls.add_argument("--status", default="open", choices=["open", "done"])
+    done = sub.add_parser("done")
+    done.add_argument("id")
+    done.add_argument("--note")
+    a = p.parse_args()
+
+    from . import mcp_local
+
+    def run() -> Any:
+        sock = config().mcp_socket
+        if a.cmd == "add":
+            args = {"title": a.title, "notes": a.notes, "due": a.due, "scope": a.scope}
+            return mcp_local.call(sock, "add_task", {k: v for k, v in args.items() if v is not None})
+        if a.cmd == "list":
+            return {"tasks": mcp_local.call(sock, "list_tasks", {"status": a.status})}
+        return mcp_local.call(sock, "complete_task", {"task_id": a.id, **({"note": a.note} if a.note else {})})
 
     run_cli(run)

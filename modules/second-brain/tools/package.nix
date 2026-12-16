@@ -41,6 +41,10 @@ python3Packages.buildPythonApplication {
       numpy # search index vectors
       caldav # Nextcloud tasks
       icalendar
+      mcp # vault-mcp
+      uvicorn
+      pyjwt
+      cryptography # RS256 tokens
     ]
     ++ lib.optionals withStt [
       faster-whisper

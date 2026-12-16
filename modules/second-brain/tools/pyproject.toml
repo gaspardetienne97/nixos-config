@@ -20,6 +20,11 @@ sb-transcribe = "second_brain.cli:transcribe_main"
 sb-stt-serve = "second_brain.cli:stt_serve_main"
 sb-propose-hook = "second_brain.cli:propose_hook_main"
 sb-proposals = "second_brain.cli:proposals_main"
+vault-mcp = "second_brain.cli:mcp_main"
+vault-index = "second_brain.cli:index_main"
+vault-inbox = "second_brain.cli:inbox_main"
+vault-access = "second_brain.cli:access_main"
+vault-task = "second_brain.cli:task_main"
 
 [tool.setuptools.packages.find]
 include = ["second_brain*"]
