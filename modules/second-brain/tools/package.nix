@@ -39,6 +39,8 @@ python3Packages.buildPythonApplication {
       pyyaml
       youtube-transcript-api
       numpy # search index vectors
+      caldav # Nextcloud tasks
+      icalendar
     ]
     ++ lib.optionals withStt [
       faster-whisper
