@@ -28,7 +28,7 @@ def names(cfg: Config) -> list[str]:
     return sorted(p.stem for p in d.glob("*.md")) if d.is_dir() else []
 
 
-def _existing(cfg: Config, name: str) -> str:
+def resolve(cfg: Config, name: str) -> str:
     """Case-insensitive match against existing lists, so 'guitar hunt' finds 'Guitar hunt'."""
     return next((n for n in names(cfg) if n.lower() == name.lower()), name)
 
@@ -54,7 +54,7 @@ def add(
     if access not in ("personal", "shared"):
         raise ToolError("access must be personal or shared", code=INVALID)
     _rel(name)
-    name = _existing(cfg, name)
+    name = resolve(cfg, name)
     rel = _rel(name)
     item = " ".join(item.split())
     if not item or len(item) > ITEM_MAX:
