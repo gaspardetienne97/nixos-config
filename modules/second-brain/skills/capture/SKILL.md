@@ -1,7 +1,7 @@
 ---
 name: capture
-description: "DEFAULT when the owner sends a link (article, YouTube, PDF), a file, a voice note or a thought to keep, and for 'undo <hash>': save it into the Obsidian vault and weave it into related notes with the vault-* tools. Do not just summarize links in chat. Not for questions or chat, even about saved notes (answer those with vault-search and vault-read)."
-version: 2.0.0
+description: "DEFAULT when the owner sends a link (article, YouTube, PDF), a file, a voice note, a thought, a task, a list item or a brain dump to keep, and for 'undo <hash>': save it into the Obsidian vault (tasks into Nextcloud) with the vault-* tools. Do not just summarize links in chat. Not for questions or chat, even about saved notes (answer those with vault-search and vault-read)."
+version: 2.1.0
 author: gaspard
 platforms: [linux]
 metadata:
@@ -34,6 +34,9 @@ several links in one message are captured one after another, one commit each.
 - A URL, a PDF or text file → steps 2–6; text sent with it → My take.
 - `undo <hash>` → step 8.
 - "Refresh" or "reformat" a source note (or all of `Sources/`) → step 9.
+- A task ("remind me", "todo", "I need to…"), "add X to my <list>", a durable fact
+  about the owner ("I prefer…", "I'm allergic to…"), "done with <task>", or a brain
+  dump (several unrelated things at once) → step 10.
 - Something to remember (a thought, an idea, a voice-note transcript) → step 7. A
   voice note that arrives as `[Voice note not transcribed: …]` is not a capture: tell the owner
   why, plainly, and save nothing.
@@ -94,6 +97,7 @@ source_url: <meta.source_url>
 author: <meta.author or meta.channel>
 published: <YYYY-MM-DD>
 captured: <YYYY-MM-DD>
+access: <shared or personal>
 tags: [<2–4 lowercase-hyphenated topics, e.g. data-backup>]
 topics: ["[[Related note]]", "[[Other note]]"]
 maintained_by: agent
@@ -127,6 +131,9 @@ maintained_by: agent
 - Length: articles `~<chars ÷ 1200, at least 1> min read`; videos the duration
   (`meta.duration_seconds` as `1 h 05 min` or `12 min`). Leave out unknown parts of
   the info line.
+- `access`: may the owner's work agents read it? **shared** for tech, engineering,
+  product, management, learning and general interest; **personal** for health, money,
+  relationships and anything about people in the owner's life. Unsure → personal.
 - Key points: 3–8 (fewer for short sources).
 - **A diagram or table, at most one, only when the source itself has structure**
   that is clearer seen than read: steps or a process (`flowchart LR`), parts of a
@@ -168,9 +175,10 @@ more than 4; sharing a topic is not enough; skip a note that already links this 
   `Zettelkasten`), not a field (`Health`); only when no note covers it (check the
   index for an agent note first) and it now has 2+ sources (search `Sources/`). At
   most one per capture: `create` `30-Resources/<Topic>.md` with
-  `maintained_by: agent` and `tags`, laid out like a source note: a `[!summary]`
-  synthesis, key ideas with bold lead-ins, a table or diagram when its sources
-  compare or connect (same rules as step 4), and `## Sources` linking each one.
+  `maintained_by: agent`, `access` (step 4's rule) and `tags`, laid out like a
+  source note: a `[!summary]` synthesis, key ideas with bold lead-ins, a table or
+  diagram when its sources compare or connect (same rules as step 4), and
+  `## Sources` linking each one.
 
 Then record it with `add-line` (appends one line, no `--expect`; if the note is
 missing, exit 2, `create` it with `maintained_by: agent` frontmatter):
@@ -218,10 +226,28 @@ Rebuild agent-maintained source notes in the current step 4 layout, one at a tim
 `vault-extract` on it again (step 2's rules; a failure → keep the note, tell the
 owner) and read `raw_path`; a `source_file` note is refreshed from its own text
 only. Rewrite all of it per step 4, frontmatter and headings included (add `tags`
-if missing, `## Key points`), keeping `captured`, `topics`, the `[[links]]` it had
-and the owner's `## My take` word for word. `vault-write replace` it with
+and `access` if missing, `## Key points`; never change an existing `access`),
+keeping `captured`, `topics`, the `[[links]]` it had and the owner's `## My take`
+word for word. `vault-write replace` it with
 `--expect`, then `vault-commit 'Refresh: <title>'` (one commit per note). Reply with
 one line per note and its `undo` line.
+
+## 10. Tasks, lists, facts and brain dumps
+
+- **A task** → `vault-task add '<title>'` (`--due YYYY-MM-DD` if it has a date,
+  `--notes '<details>'`). Reply `Task added: <title>` (and the due date).
+- **Done with a task** → `vault-task list`, find it by title (ask if two fit), then
+  `vault-task done '<id>'` (`--note '<how it went>'` if they said). Reply `Done: <title>`.
+- **"Add X to my <list>"** → `vault-write list '<List name>' '<item>'` (`--note '<detail>'`),
+  then `vault-commit 'List: <List name> + <item>'`. `duplicate: true` → say it was
+  already there (no commit). Reply `Added to <list>: <item>` and the undo line.
+- **A durable fact about the owner** (preference, standing rule, habit, plan) →
+  `vault-inbox add --kind fact --scope personal --text-file - <<'EOF'` … `EOF`
+  (`--topic '<topic>'` if clear; `--scope work` for how they work). The nightly
+  librarian files it. Reply `Noted for the librarian.`
+- **A brain dump** → split it: tasks and list items first (as above), then facts, then
+  thoughts (step 7), then each link (steps 2–6, one capture and commit at a time).
+  Reply with one line per item and where it went.
 
 ## YouTube throttling (exit 3)
 

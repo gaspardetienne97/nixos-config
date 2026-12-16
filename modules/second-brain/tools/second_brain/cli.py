@@ -156,7 +156,7 @@ def search_main() -> None:
 
 def write_main() -> None:
     p = _Parser(prog="vault-write", description="The only way to change the vault.")
-    sub = p.add_subparsers(dest="op", required=True, metavar="{create,append,replace,add-line,thought}")
+    sub = p.add_subparsers(dest="op", required=True, metavar="{create,append,replace,add-line,thought,list}")
     c = sub.add_parser("create", help="new note (fails if it exists)", description="Create a new note.")
     c.add_argument("path", help=PATH_HELP)
     c.add_argument("--text-file", required=True, help="file with the full note, or - for stdin")
@@ -190,6 +190,14 @@ def write_main() -> None:
         description="Add a thought to today's daily note under '## Quick Captures'.",
     )
     t.add_argument("--text-file", required=True, help="file with the thought, or - for stdin")
+    ls = sub.add_parser(
+        "list",
+        help="add an item to a running list in 30-Resources/Lists/ (created if new)",
+        description="Add an item to a running list (deduplicated; a new list is personal). Then vault-commit.",
+    )
+    ls.add_argument("name", help="the list's name, e.g. 'Date places' (case does not matter)")
+    ls.add_argument("item", help="the item, one line")
+    ls.add_argument("--note", help="a short note after the item")
     a = p.parse_args()
 
     def run() -> dict[str, Any]:
@@ -202,6 +210,10 @@ def write_main() -> None:
             return vault.replace(cfg, a.path, _text(a.text_file), a.expect)
         if a.op == "add-line":
             return vault.add_line(cfg, a.path, a.line)
+        if a.op == "list":
+            from . import lists
+
+            return lists.add(cfg, a.name, a.item, client="hermes", note=a.note)
         return daily.add_thought(cfg, _text(a.text_file))
 
     run_cli(run)

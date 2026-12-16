@@ -237,6 +237,23 @@ in
           hermes cron create '0 9 * * 6' --name sb-proposals --no-agent \
             --script proposals-reminder.sh --deliver telegram
         fi
+      ''
+      + lib.optionalString cfg.mcp.enable ''
+        # Phase 2. The sweep runs only when the queue's ids change: the
+        # monitor script's output is stable, so an unchanged queue skips the
+        # agent. Both report only failures to Telegram.
+        install -D -m 0755 ${pkgs.writeShellScript "inbox-queue.sh" ''
+          exec ${tools}/bin/vault-inbox list --kinds link,dump --ids-only
+        ''} "$HERMES_HOME/scripts/inbox-queue.sh"
+        if ! grep -q 'sb-sweep' <<<"$jobs"; then
+          hermes cron create '*/15 * * * *' 'Run the sweep skill.' --name sb-sweep \
+            --skill sweep --skill capture --monitor-script inbox-queue.sh \
+            --deliver local --failure-deliver telegram
+        fi
+        if ! grep -q 'sb-librarian' <<<"$jobs"; then
+          hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sb-librarian \
+            --skill librarian --skill capture --deliver local --failure-deliver telegram
+        fi
       '';
       serviceConfig = sandbox // {
         Type = "oneshot";

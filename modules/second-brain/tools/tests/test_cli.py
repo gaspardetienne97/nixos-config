@@ -527,3 +527,14 @@ def test_task_cli_without_a_socket(monkeypatch, capsys, cfg):
     monkeypatch.delenv("SB_MCP_SOCKET", raising=False)
     code, out = run(monkeypatch, capsys, cfg, ["vault-task", "list"])
     assert code == 1 and "SB_MCP_SOCKET" in out["error"]
+
+
+def test_write_list(monkeypatch, capsys, cfg):
+    from second_brain import vault
+
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "list", "Date places", "Bar Mercurio", "--note", "tiny"])
+    assert code == 0 and out["created"] is True and out["list"] == "Date places"
+    code, out = run(monkeypatch, capsys, cfg, ["vault-write", "list", "date places", "bar mercurio"])
+    assert out["duplicate"] is True
+    text = vault.current(cfg, "30-Resources/Lists/Date places.md")
+    assert "- [ ] Bar Mercurio — tiny (" in text and ", hermes)" in text
