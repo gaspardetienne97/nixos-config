@@ -56,7 +56,11 @@ let
     "/var/lib/grafana"
     "/var/lib/prometheus"
     "/var/lib/loki"
-    
+    # Woodshed's MuseScore scores (modules.website.scores.dir): the only
+    # copy since the Mac's was deleted, and slow to rebuild (MuseScore's
+    # download limits allow about 20 a night).
+    "/var/lib/woodshed-scores"
+
     # System state
     "/var/lib/systemd"
     "/var/log"
