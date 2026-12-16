@@ -103,6 +103,16 @@
           enable = false;
           ownerEmails = [ ];
         };
+        # Woodshed's MuseScore scores, downloaded here through Orca instead of
+        # on the Mac (moved 2026-12-16). The profile is the Orca browser
+        # profile "Woodshed MuseScore", signed in once by hand. nightly stays
+        # off until the Mac's launchd job is retired: both would spend the
+        # same account's daily limit.
+        scores = {
+          enable = true;
+          nightly = false;
+          orcaProfile = "c1774073-0fcc-43ba-be71-b234bcfffab6";
+        };
       };
       # qbittorrent.enable = true;
     };
@@ -321,6 +331,11 @@
     libxext
     libxfixes
     libxrandr
+    # Playwright's own Chromium (~/.cache/ms-playwright), which the website
+    # repo's browser tests launch, needs these on top of the list above.
+    cups
+    pango
+    cairo
 
   ];
 

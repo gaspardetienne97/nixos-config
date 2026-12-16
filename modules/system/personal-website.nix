@@ -147,6 +147,75 @@ in
         '';
       };
     };
+    scores = {
+      enable = lib.mkEnableOption ''
+        Woodshed's MuseScore scores on this server: a scores folder the site
+        reads (MUSIC_SCORES_DIR) and the download job, which the site's
+        package ships as bin/woodshed-fetch-scores.
+
+        The job drives Orca's browser, so it is a systemd user service of
+        `user`, whose desktop session runs Orca; MuseScore's Cloudflare check
+        stops a headless browser here. Signing in to MuseScore in the job's
+        Orca browser profile is a person's job, once; the job stops with a
+        log line when the session is signed out. Run it by hand with
+        `systemctl --user start woodshed-fetch-scores` and read
+        `journalctl --user -u woodshed-fetch-scores`
+      '';
+
+      nightly = lib.mkEnableOption ''
+        the nightly timer for the download job. Keep it off while another
+        machine still runs the download: both would spend the same
+        MuseScore account's daily limit
+      '';
+
+      dir = lib.mkOption {
+        type = lib.types.path;
+        default = "/var/lib/woodshed-scores";
+        description = ''
+          Where scores and manifest.json live. Owned by `user`, group
+          personal-website (setgid), so the job writes and the site reads.
+          Copyrighted: never in git or the Nix store.
+        '';
+      };
+
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = "gaspard";
+        description = "The user whose desktop session runs Orca; the job runs as them.";
+      };
+
+      orcaCli = lib.mkOption {
+        type = lib.types.str;
+        default = "orca-ide";
+        description = "Orca's CLI. Here `orca` is GNOME's screen reader.";
+      };
+
+      orcaProfile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          The Orca browser profile id the job opens its tab in, holding only
+          its MuseScore session (`orca-ide tab profile list`). Null uses
+          Orca's default profile.
+        '';
+      };
+
+      schedule = lib.mkOption {
+        type = lib.types.str;
+        default = "*-*-* 22:15:00";
+        description = "systemd OnCalendar for the nightly run.";
+      };
+
+      nightlyCap = lib.mkOption {
+        type = lib.types.ints.between 1 20;
+        default = 20;
+        description = ''
+          Scores per night (MAX). 20 is MuseScore's stated daily limit, but
+          it also locks the account for a few nights at irregular points;
+          lower this if that keeps happening.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf config.modules.website.enable {
@@ -181,6 +250,10 @@ in
         # Additional runtime environment variables
         BODY_SIZE_LIMIT = "5242880"; # 5MB limit
         XFF_DEPTH = "1"; # Trust first proxy for X-Forwarded-For
+      }
+      // lib.optionalAttrs cfg.scores.enable {
+        # Read-only for the site: it reads through the folder's group.
+        MUSIC_SCORES_DIR = cfg.scores.dir;
       }
       // lib.optionalAttrs cfg.auth.enable {
 
@@ -427,9 +500,48 @@ in
             echo "auth tables already present; leaving the schema alone"
             exit 0
           fi
+          # A bundled build (no node_modules) ships the schema as SQL, written
+          # by `drizzle-kit export` at build time; older builds ship drizzle-kit.
+          if [ -f ${app}/lib/schema.sql ]; then
+            echo "auth tables absent; applying the build's schema.sql"
+            exec ${config.services.postgresql.package}/bin/psql "$DATABASE_URL" \
+              -v ON_ERROR_STOP=1 --single-transaction -f ${app}/lib/schema.sql
+          fi
           echo "auth tables absent; pushing the drizzle schema"
           exec ${app}/lib/node_modules/.bin/drizzle-kit push --force
         ''}";
+      };
+    };
+
+    # Woodshed's scores folder: the job's user writes, the site reads through
+    # the group. setgid so new files and folders keep the group. tmpfiles only
+    # sets the top folder; the job's umask (022) leaves its files readable.
+    systemd.tmpfiles.rules = lib.mkIf cfg.scores.enable [
+      "d ${cfg.scores.dir} 2750 ${cfg.scores.user} personal-website -"
+    ];
+
+    # A user unit, because Orca runs in the user's desktop session; ConditionUser
+    # keeps it off for everyone else. Runs the job the site's package ships, so
+    # with autoUpdate it is the revision the site runs.
+    systemd.user.services.woodshed-fetch-scores = lib.mkIf cfg.scores.enable {
+      description = "Download Woodshed's MuseScore scores through Orca";
+      unitConfig.ConditionUser = cfg.scores.user;
+      environment = {
+        MUSIC_SCORES_DIR = cfg.scores.dir;
+        MAX = toString cfg.scores.nightlyCap;
+        ORCA_CLI = cfg.scores.orcaCli;
+        # orca-ide is a per-user package; user units don't get the login PATH.
+        PATH = lib.mkForce "/etc/profiles/per-user/${cfg.scores.user}/bin:/run/current-system/sw/bin";
+      }
+      // lib.optionalAttrs (cfg.scores.orcaProfile != null) {
+        ORCA_PROFILE = cfg.scores.orcaProfile;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${app}/bin/woodshed-fetch-scores";
+        # A night's 20 scores with their pauses take a few minutes; a hung
+        # Orca call must not hold the unit forever.
+        TimeoutStartSec = "1h";
       };
     };
   };
