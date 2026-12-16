@@ -113,6 +113,9 @@ in
         approvals = {
           mode = "manual";
           timeout = 300;
+          # /new, /clear, /reset and /undo run without a confirm prompt: "Always approve"
+          # can't be saved into this Nix-managed config.yaml, so it asked every time.
+          destructive_slash_confirm = false;
           cron_mode = "deny";
           single_query_mode = "deny";
           unattended_mode = "deny";

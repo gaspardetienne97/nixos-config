@@ -77,7 +77,7 @@ to summarize; if you see some, add this to your reply:
 
 Path: `Sources/<YYYY-MM-DD> <Title>.md` (today; `date '+%F %H:%M'` if unsure). Title:
 the source's, at most 80 characters, without `\ / : * ? " < > | # ^ [ ]`: write `:`
-as ` -`, drop the rest, and write `'` as `’`. Use this cleaned title everywhere (file
+as ` -`, drop the rest, write `'` as `’`, and drop a trailing `.`. Use this cleaned title everywhere (file
 name, links, commit, log, reply); links are `[[<YYYY-MM-DD> <Title>]]`. For a sent
 file, write `source_file: <meta.file_name or title>` instead of `source_url`. Omit
 the `author` or `published` line if unknown (a video's `meta.published` is YYYYMMDD).
