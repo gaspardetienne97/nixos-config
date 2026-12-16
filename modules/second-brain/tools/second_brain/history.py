@@ -24,6 +24,7 @@ import os
 import re
 import shlex
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -56,9 +57,20 @@ EXCLUDES = [
     "_remotely-save-metadata-on-remote.json",
 ]
 
-# Lock files this process holds -> nesting depth (commit() calls init(), ...).
-_held: dict[Path, int] = {}
-os.register_at_fork(after_in_child=_held.clear)
+# Lock files this thread holds -> nesting depth (commit() calls init(), ...).
+# Per thread: another thread (vault-mcp runs tools in a pool) must take the
+# flock itself, on its own descriptor, and so wait for this one.
+_local = threading.local()
+
+
+def _held_now() -> dict[Path, int]:
+    held = getattr(_local, "held", None)
+    if held is None:
+        held = _local.held = {}
+    return held
+
+
+os.register_at_fork(after_in_child=lambda: _held_now().clear())
 
 
 def _git_env() -> dict[str, str]:
@@ -125,6 +137,7 @@ def locked(cfg: Config) -> Iterator[None]:
     Never fork without exec while holding it: the child would share the flock.
     """
     path = cfg.state_dir / "vault.lock"
+    _held = _held_now()
     if path in _held:
         _held[path] += 1
         try:

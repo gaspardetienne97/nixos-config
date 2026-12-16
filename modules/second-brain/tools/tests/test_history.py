@@ -754,3 +754,24 @@ def test_a_device_edit_after_the_agent_write_is_still_its_own_commit(cfg):
     (cfg.vault_dir / "_meta/d.md").write_text("---\nmaintained_by: agent\n---\n# d\nagent\nphone\n")
     done = history.commit(cfg, "Capture: d")
     assert done["files"] == ["_meta/d.md"] and done["device_commit_after"]
+
+
+def test_the_lock_holds_across_threads(cfg):
+    import threading
+
+    order = []
+    inside = threading.Event()
+
+    def other():
+        inside.wait()
+        with history.locked(cfg):
+            order.append("other")
+
+    t = threading.Thread(target=other)
+    t.start()
+    with history.locked(cfg):
+        inside.set()
+        t.join(0.5)  # the other thread must wait for us, not walk in
+        order.append("main")
+    t.join(5)
+    assert order == ["main", "other"]
