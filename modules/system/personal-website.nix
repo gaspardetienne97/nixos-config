@@ -544,5 +544,16 @@ in
         TimeoutStartSec = "1h";
       };
     };
+
+    systemd.user.timers.woodshed-fetch-scores = lib.mkIf (cfg.scores.enable && cfg.scores.nightly) {
+      description = "Nightly Woodshed score download";
+      unitConfig.ConditionUser = cfg.scores.user;
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.scores.schedule;
+        # A night missed while the server was off runs at the next boot.
+        Persistent = true;
+      };
+    };
   };
 }
