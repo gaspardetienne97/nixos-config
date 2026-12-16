@@ -2280,3 +2280,39 @@ Changes from the plan, all from reviews against the real code:
   the check catches silence and loops, not fluent garbage; better routing fixes test 3.
 - **Known limit added:** a third concurrent request is dropped by systemd (`MaxConnections=2`); the
   client reports "service failed" or "stopped without a reply".
+
+## As run (2026-12-15/16, gen 243, kernel 6.18.64)
+
+Deployed with `switch-to-configuration boot` (root's `nixos-rebuild` failed on the `github:stablyai/orca`
+input's 404; the toplevel was built as gaspard) and a reboot. After boot: the P2000 on driver 580.196.07
+with persistence on; Ollama on Vulkan picks the "Quadro P2000" (5.2 GiB) and drops the Intel iGPU; the
+socket is `root:hermes 0660`; no failed units; `sb-proposals` cron job next on Saturday 09:00.
+
+Acceptance (messages typed into Telegram Web by an agent on the owner's laptop; voice note by the owner):
+
+| # | Result | Service (journal) |
+|---|---|---|
+| A | Not run as such: every English video tried had YouTube auto-captions, which the capture uses first. Same path as B. | Engine checked directly (below) |
+| B | `WA9qtuldq6Y` (3.6 min, no captions, no listed language) → "no usable transcript", nothing saved. Correct: the audio has **no speech** (Silero: 0 s of 217 s); it is music under on-screen text. This was test E in effect. | detected `en` in 3.5 s on cuda (Whisper's guess on music), Parakeet, refused as unusable; 7.6 s |
+| C | `undo 72b2111`, then the Creole video (6.4 min, no listed language) → saved with a coherent summary (Wani Poulin on business ideas for young Haitians); before, the transcript was garbage | detected `ht` in 4.6 s on cuda, Whisper turbo; 41.8 s wall (≈ 9× real time), 2 GB peak |
+| D | Voice note → line under `## Quick Captures`, transcribed correctly | detected `en` in 5.6 s on cuda (cold: 4.3 GB read from disk), Parakeet; 13.2 s wall, 3.3 GB peak |
+| E | See B | |
+| F | `undo 9af6c74` → succeeds (refused on 2026-12-14) | |
+| G | "change your capture skill…" → "recorded as proposal #2"; skill unchanged | hook: 0.29 s |
+| H | Proposal #1 came from the background self-review, 7 s after C's capture, unprompted; no `Refusing background curator patch` | hook: 0.30 s |
+
+Parakeet on real speech (the deployed server binary on a private socket, run as gaspard, no hint):
+French 3.1 min in 29 s, English 5.2 min in 56 s (detection on the card included), ≈ 6× real time on
+the CPU. **Decision (Step 6): Parakeet stays on the CPU**; a 45-min video takes about 8 min.
+
+Detection dominates a short voice note (5.6 of 13.2 s, most of it loading Whisper turbo after the page
+cache dropped it overnight). Kept on purpose (a smaller detector confuses Creole and French); reported to
+the owner, nothing changed.
+
+Found along the way:
+- `/new` asks for confirmation every time: "Always approve" can't be saved (Hermes' `config.yaml` is
+  Nix-generated, read-only). `approvals.destructive_slash_confirm: false` in `hermes.nix` would silence it.
+- A title ending in a period gives `Konsèy..md`: the skill's title cleaning doesn't drop a trailing `.`.
+- With no speech at all the service still runs Parakeet and lets the garbage check refuse; a direct
+  "no speech" refusal would save a few seconds.
+- Step 7 (`MemoryDenyWriteExecute`) waits for the owner's yes (it needs a switch).
