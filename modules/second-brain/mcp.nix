@@ -34,6 +34,12 @@ let
       scope = "work";
       issuer = issuer "sba-work-oidc";
     };
+    # The work Claude and ChatGPT web accounts (confidential, web callbacks).
+    sba-work-web = {
+      name = "sba-work-web";
+      scope = "work";
+      issuer = issuer "sba-work-web-oidc";
+    };
   };
 
   env = {

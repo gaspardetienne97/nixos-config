@@ -68,6 +68,13 @@ let
         "https://claude.ai/api/mcp/auth_callback"
         "https://claude.com/api/mcp/auth_callback"
       ];
+      # ChatGPT gives each connector its own callback (seen in the Phase 2
+      # spike); its form shows it before the connector is created. Safe as a
+      # pattern only for confidential clients: a connector still needs the secret.
+      chatgptConnectors = {
+        mode = "regex";
+        url = ''https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+'';
+      };
       localCallback = {
         mode = "regex";
         url = ''http://(localhost|127\.0\.0\.1):[0-9]+/.*'';
@@ -87,13 +94,7 @@ let
         appName = "Second Brain Assistant";
         clientId = "sba";
         redirectUris = claudeApps ++ [
-          # ChatGPT gives each connector its own callback (seen in the Phase 2
-          # spike); its form shows it before the connector is created. Safe as a
-          # pattern: setting up a connector still takes this client's secret.
-          {
-            mode = "regex";
-            url = ''https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+'';
-          }
+          chatgptConnectors
           localCallback
         ];
       };
@@ -113,6 +114,18 @@ let
         icon = "obsidian.png";
         groups = [ "homelab-admin" ];
         redirectUris = [ localCallback ];
+      };
+      # Work scope for the work Claude and ChatGPT web accounts (company
+      # workspaces): confidential, so a connector needs the secret, which lives
+      # only in those connectors' settings; consent page as for sba-work.
+      sba-work-web = mcpProvider {
+        appName = "Second Brain Assistant (work web)";
+        clientId = "sba-work-web";
+        authorizationFlow = "default-provider-authorization-explicit-consent";
+        launchUrl = "https://sba.${domain}/";
+        icon = "obsidian.png";
+        groups = [ "homelab-admin" ];
+        redirectUris = claudeApps ++ [ chatgptConnectors ];
       };
     }
   );

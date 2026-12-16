@@ -8,9 +8,11 @@ decides the scope:
 |---|---|---|---|---|
 | `sba` | personal: every note | yes | claude.ai, claude.com, ChatGPT connectors, localhost | Claude and ChatGPT apps, personal machines |
 | `sba-work` | work: shared notes outside private folders; every write is work-scoped | none (public, PKCE) | localhost only, with a consent page | the work Mac's Claude Code, Codex, Al |
+| `sba-work-web` | work, as above | yes | claude.ai, claude.com, ChatGPT connectors, with a consent page | the work Claude and ChatGPT web accounts |
 
-The `sba` secret is in Authentik: Admin → Applications → Providers → "Sba OAuth2"
-→ Client Secret. Never put it on the work Mac.
+The secrets are in Authentik: Admin → Applications → Providers → "Sba OAuth2" (personal)
+or "Sba-work-web OAuth2" (work web) → Client Secret. Never put the personal one in a
+work account.
 
 Tokens last 1 hour; every client below keeps a refresh token (`offline_access`).
 The `aud` claim is the client ID, not the server URL (checked in the Phase 2 spike).
@@ -25,6 +27,9 @@ claude.ai → Settings → Connectors → Add custom connector:
 
 Use your personal account (Firefox on the Mac), never a work organization.
 
+Work Claude account (company workspace, Chrome on the work Mac): the same, with client
+ID `sba-work-web` and its secret. A workspace may only let admins add connectors.
+
 ## ChatGPT (phone, web)
 
 chatgpt.com → Plugins → Add → Add custom MCP server: the URL, OAuth, client ID
@@ -32,6 +37,8 @@ chatgpt.com → Plugins → Add → Add custom MCP server: the URL, OAuth, clien
 gets its own callback, `https://chatgpt.com/connector/oauth/<id>`, which the
 provider accepts by pattern. In a chat, pick the plugin with `@`; without it
 ChatGPT says the tool is unavailable.
+
+Work ChatGPT account (Chrome): the same, with client ID `sba-work-web` and its secret.
 
 ## Claude Code (work Mac)
 
