@@ -39,6 +39,7 @@ SNAPSHOT = "Snapshot <snapshot@localhost>"
 DEVICE_MESSAGE = "Edits from devices"
 MARKER = "Sb-Agent"  # trailer on agent commits: "capture", "undo" or "seed"
 CAPTURE, UNDO, SEED = "capture", "undo", "seed"  # a seed (vault-init's _meta) is never undone
+CLIENT = "Sb-Client"  # trailer on MCP commits: "<oauth client> (<agent name>)"
 HASH = re.compile(r"[0-9a-f]{7,40}")  # undo takes hashes only: no refs, no options
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 LOCK_TIMEOUT = 60.0
@@ -187,6 +188,28 @@ def _claimed(cfg: Config) -> Path:
     return cfg.pending_file.with_suffix(".claim")
 
 
+def _own_journals(cfg: Config) -> tuple[Path, Path, Path]:
+    return (_inflight(cfg), _claimed(cfg), cfg.pending_file)  # oldest first
+
+
+def _other_journals(cfg: Config) -> list[Path]:
+    """Every other writer's journals (pending, .claim, .inflight): writes it made
+    but has not committed yet, even after a failed commit."""
+    own = set(_own_journals(cfg))
+    return sorted(j for j in cfg.state_dir.glob("pending-paths*") if j not in own)
+
+
+def _other_entries(cfg: Config) -> dict[str, str]:
+    """{path: blob} other writers have written but not committed."""
+    text = ""
+    for journal in _other_journals(cfg):
+        try:
+            text += journal.read_text(encoding="utf-8", errors="replace") + "\n"
+        except OSError:
+            continue
+    return _journal_entries(text)
+
+
 def init(cfg: Config) -> dict[str, Any]:
     """Start the history with a snapshot of the vault; finishes a half-done init."""
     with locked(cfg):
@@ -205,7 +228,8 @@ def init(cfg: Config) -> dict[str, Any]:
         (cfg.git_dir / "info" / "exclude").write_text("\n".join(EXCLUDES) + "\n")
         skipped = _add_all(cfg)
         git(cfg, "commit", "-q", "--allow-empty", f"--author={SNAPSHOT}", "-m", "Vault before agent v2")
-        for journal in (cfg.pending_file, _claimed(cfg), _inflight(cfg)):
+        # The snapshot took every writer's uncommitted writes with it.
+        for journal in cfg.state_dir.glob("pending-paths*"):
             journal.unlink(missing_ok=True)
         return {"created": True, **_unreadable(skipped)}
 
@@ -246,7 +270,7 @@ def _on_disk_blob(cfg: Config, rel: str) -> str | None:
 def _pending_blob(cfg: Config, rel: str) -> str | None:
     """The blob of the agent's last uncommitted write to `rel`, if any."""
     text = ""
-    for journal in (_inflight(cfg), _claimed(cfg), cfg.pending_file):  # oldest first
+    for journal in _own_journals(cfg):
         if journal.exists():
             text += journal.read_text(encoding="utf-8", errors="replace") + "\n"
     return _journal_entries(text).get(rel)
@@ -269,6 +293,10 @@ def snapshot_path(cfg: Config, rel: str) -> str | None:
                 return None
             _, _, after, _ = _commit_pending(cfg, "Agent writes before a device edit")
             return after
+        if rel in _other_entries(cfg):
+            # Another writer's uncommitted write (a device edit on top of it, if
+            # any, is committed after that writer's own commit).
+            return None
         tracked = bool(git(cfg, "ls-files", "-z", "--", rel).stdout)
         if not (tracked or os.path.lexists(cfg.vault_dir / rel)):
             return None
@@ -374,7 +402,7 @@ def request_scan(cfg: Config) -> None:
 
 
 def _commit_pending(
-    cfg: Config, message: str, mark: str = CAPTURE
+    cfg: Config, message: str, mark: str = CAPTURE, client: str | None = None
 ) -> tuple[str | None, str | None, str | None, list[str]]:
     """Commit device edits, then the agent's journaled writes, then whatever
     devices changed after those writes.
@@ -384,23 +412,34 @@ def _commit_pending(
         init(cfg)
         entries = _claim_journal(cfg)
         paths = sorted(entries)
-        before, skipped = _commit_device_edits(cfg, paths)
+        # Other writers' uncommitted writes are theirs to commit, not a device's.
+        others = sorted(_other_entries(cfg).keys() - entries.keys())
+        before, skipped = _commit_device_edits(cfg, paths + others)
         agent = None
         if paths:
             # Stage the agent's bytes, not the disk: the owner may have edited since.
             info = "".join(f"100644 {entries[p]}\t{p}\0" for p in paths)
             git(cfg, "update-index", "-z", "--index-info", input=info)
             if _staged(cfg):
-                git(cfg, "commit", "-q", "-m", message, "--trailer", f"{MARKER}: {mark}")
+                trailers = ["--trailer", f"{MARKER}: {mark}"]
+                if client:
+                    trailers += ["--trailer", f"{CLIENT}: {' '.join(client.split())}"]
+                git(cfg, "commit", "-q", "-m", message, *trailers)
                 agent = _head(cfg)
-        after, skipped_after = _commit_device_edits(cfg, [])
+        after, skipped_after = _commit_device_edits(cfg, others)
         _inflight(cfg).unlink(missing_ok=True)
         if agent or before or after:
             request_scan(cfg)
         return agent, before, after, skipped + skipped_after
 
 
-def commit(cfg: Config, message: str, mark: str = CAPTURE) -> dict[str, Any]:
+def commit_client(cfg: Config, rev: str) -> str | None:
+    """The Sb-Client trailer of `rev` (an MCP commit), or None."""
+    out = git(cfg, "log", "-1", f"--format=%(trailers:key={CLIENT},valueonly)", "--end-of-options", rev).stdout
+    return out.strip() or None
+
+
+def commit(cfg: Config, message: str, mark: str = CAPTURE, client: str | None = None) -> dict[str, Any]:
     # One line, never empty: an empty message would leave the Sb-Agent trailer
     # as the subject (not a trailer, so undo would refuse the commit forever),
     # and a multi-line one could swallow the trailer into its own paragraph.
@@ -409,7 +448,7 @@ def commit(cfg: Config, message: str, mark: str = CAPTURE) -> dict[str, Any]:
         raise ToolError(
             "empty commit message; describe the capture, e.g. 'Capture: <title>'", code=INVALID
         )
-    agent, before, after, skipped = _commit_pending(cfg, subject, mark)
+    agent, before, after, skipped = _commit_pending(cfg, subject, mark, client)
     return {
         "commit": agent,
         "device_commit": before,

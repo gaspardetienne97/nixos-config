@@ -54,6 +54,16 @@ class Config:
     whisper_max_seconds: int  # transcription cap, whatever the engine
     stt_socket: Path
     stt_timeout: int  # seconds the client waits for a reply
+    # Phase 2. Defaults last, so existing callers and fixtures still build it.
+    writer: str = "hermes"  # journal name: each writing process commits only its own writes
+    private_folders: tuple[str, ...] = ()  # never visible to work clients
+    caldav_url: str = ""
+    caldav_user: str = ""
+    caldav_password_file: Path | None = None
+    task_list: str = "agent-inbox"
+    ollama_socket: Path | None = None
+    embed_model: str = "nomic-embed-text"
+    mcp_socket: Path | None = None  # vault-mcp's local socket (Hermes's way to tasks)
 
     @property
     def git_dir(self) -> Path:
@@ -65,7 +75,9 @@ class Config:
 
     @property
     def pending_file(self) -> Path:
-        return self.state_dir / "pending-paths"
+        # Hermes keeps the old name, so an in-flight journal survives the upgrade.
+        name = "pending-paths" if self.writer == "hermes" else f"pending-paths-{self.writer}"
+        return self.state_dir / name
 
     @property
     def scan_request(self) -> Path:
@@ -92,7 +104,38 @@ def config() -> Config:
         whisper_max_seconds=_int_env("SB_WHISPER_MAX_SECONDS", "7200"),
         stt_socket=Path(env("SB_STT_SOCKET", "/run/second-brain/stt.sock")),
         stt_timeout=_int_env("SB_STT_TIMEOUT", "3600"),
+        writer=_writer(env("SB_WRITER", "hermes")),
+        private_folders=_folders(env("SB_PRIVATE_FOLDERS", "[]")),
+        caldav_url=env("SB_CALDAV_URL", ""),
+        caldav_user=env("SB_CALDAV_USER", ""),
+        caldav_password_file=_path_env("SB_CALDAV_PASSWORD_FILE"),
+        task_list=env("SB_TASK_LIST", "agent-inbox"),
+        ollama_socket=_path_env("SB_OLLAMA_SOCKET"),
+        embed_model=env("SB_EMBED_MODEL", "nomic-embed-text"),
+        mcp_socket=_path_env("SB_MCP_SOCKET"),
     )
+
+
+def _writer(name: str) -> str:
+    # It names a file in state_dir: no separators, no dots.
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise ToolError(f"SB_WRITER must match [a-z0-9-]+, got {name!r}")
+    return name
+
+
+def _folders(raw: str) -> tuple[str, ...]:
+    try:
+        folders = json.loads(raw)
+    except ValueError:
+        folders = None
+    if not isinstance(folders, list) or not all(isinstance(f, str) and f for f in folders):
+        raise ToolError(f"SB_PRIVATE_FOLDERS must be a JSON list of folder names, got {raw!r}")
+    return tuple(folders)
+
+
+def _path_env(name: str) -> Path | None:
+    raw = os.environ.get(name)
+    return Path(raw) if raw else None
 
 
 @dataclass(frozen=True)

@@ -669,3 +669,66 @@ def test_syncthing_ignore_file_is_not_versioned(cfg):
     (cfg.vault_dir / "Welcome.md").write_text("hi\n")
     history.init(cfg)
     assert tracked(cfg) == ["Welcome.md"]
+
+
+# --- per-writer journals (Phase 2: Hermes and vault-mcp share one history) ---
+
+import dataclasses
+
+
+def mcp_cfg(cfg):
+    return dataclasses.replace(cfg, writer="mcp")
+
+
+def test_writers_keep_separate_journals(cfg):
+    vault.create(cfg, "Sources/a.md", "hermes note\n")  # Hermes, not committed yet
+    m = mcp_cfg(cfg)
+    vault.create(m, "_meta/x.md", "---\nmaintained_by: agent\n---\nmcp\n")
+    done = history.commit(m, "MCP: x", client="vault-mcp (claude-app)")
+    assert done["files"] == ["_meta/x.md"]  # Hermes's write stays out
+    assert done["device_commit"] is None  # and is not taken for a device edit
+    assert done["device_commit_after"] is None
+    later = history.commit(cfg, "Capture: a")
+    assert later["files"] == ["Sources/a.md"]
+    assert later["device_commit"] is None
+
+
+def test_another_writers_leftover_journal_is_not_a_device_edit(cfg):
+    m = mcp_cfg(cfg)
+    vault.create(m, "_meta/x.md", "---\nmaintained_by: agent\n---\nmcp\n")
+    # An MCP commit that failed half-way leaves its journal as .inflight.
+    os.replace(m.pending_file, m.pending_file.with_suffix(".inflight"))
+    vault.create(cfg, "Sources/a.md", "hermes note\n")
+    done = history.commit(cfg, "Capture: a")
+    assert done["files"] == ["Sources/a.md"]
+    assert done["device_commit"] is None and done["device_commit_after"] is None
+    assert history.commit(m, "MCP: x")["files"] == ["_meta/x.md"]
+
+
+def test_snapshot_leaves_another_writers_pending_write_alone(cfg):
+    vault.create(cfg, "_meta/shared.md", "---\nmaintained_by: agent\n---\nhermes\n")
+    m = mcp_cfg(cfg)
+    assert history.snapshot_path(m, "_meta/shared.md") is None  # Hermes's, not a device's
+    assert history.commit(cfg, "Capture: shared")["files"] == ["_meta/shared.md"]
+
+
+def test_client_trailer_is_recorded(cfg):
+    m = mcp_cfg(cfg)
+    vault.create(m, "_meta/y.md", "---\nmaintained_by: agent\n---\ny\n")
+    rev = history.commit(m, "MCP: y", client="vault-mcp-work\n(al)")["commit"]
+    assert history.commit_client(cfg, rev) == "vault-mcp-work (al)"
+    vault.create(cfg, "Sources/b.md", "b\n")
+    assert history.commit_client(cfg, history.commit(cfg, "Capture: b")["commit"]) is None
+
+
+def test_writer_name_is_checked(monkeypatch):
+    from second_brain import common
+
+    monkeypatch.setenv("SB_WRITER", "../x")
+    with pytest.raises(ToolError):
+        common.config()
+    monkeypatch.setenv("SB_WRITER", "mcp")
+    monkeypatch.setenv("SB_PRIVATE_FOLDERS", '["Journal/", "Health/"]')
+    c = common.config()
+    assert c.writer == "mcp" and c.pending_file.name == "pending-paths-mcp"
+    assert c.private_folders == ("Journal/", "Health/")
