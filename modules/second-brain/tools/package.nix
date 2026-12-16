@@ -38,11 +38,11 @@ python3Packages.buildPythonApplication {
       pymupdf
       pyyaml
       youtube-transcript-api
+      numpy # search index vectors
     ]
     ++ lib.optionals withStt [
       faster-whisper
       onnx-asr
-      numpy
     ];
   pythonImportsCheck = [
     "second_brain.cli"
