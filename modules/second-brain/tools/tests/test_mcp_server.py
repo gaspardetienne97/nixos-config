@@ -138,3 +138,9 @@ async def test_the_public_app_asks_for_a_token(cfg, verifier):
             good = token("cid-personal", CLIENTS["cid-personal"]["issuer"])
             r = await h.post("/mcp", json={}, headers={"Authorization": f"Bearer {good}", **accept})
             assert r.status_code in (400, 403, 421)  # a Host this server does not serve
+
+
+def test_keys_are_fetched_with_our_user_agent(verifier):
+    # Cloudflare refuses Python-urllib's default User-Agent with 403.
+    for client in verifier._jwks.values():
+        assert not client.headers["User-Agent"].startswith("Python-urllib")

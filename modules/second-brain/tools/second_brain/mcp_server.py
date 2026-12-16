@@ -37,6 +37,7 @@ from .common import Config, ToolError, config
 
 WRITES_PER_10_MIN = 60
 LEEWAY = 30  # seconds of clock skew allowed on exp/iat
+USER_AGENT = "vault-mcp/1 (second-brain)"
 SCOPES = ("personal", "work")
 INSTRUCTIONS = (
     "The owner's personal knowledge base. Call briefing() at the start of a session. "
@@ -66,7 +67,12 @@ class Verifier:
 
     def __init__(self, clients: dict[str, dict[str, str]], static_file: Path | None = None):
         self._clients = clients
-        self._jwks = {cid: jwt.PyJWKClient(c["issuer"].rstrip("/") + "/jwks/", cache_keys=True) for cid, c in clients.items()}
+        # Our own User-Agent: Cloudflare answers Python-urllib's default with 403
+        # (seen in the Phase 2 spike), and every token would then be refused.
+        self._jwks = {
+            cid: jwt.PyJWKClient(c["issuer"].rstrip("/") + "/jwks/", cache_keys=True, headers={"User-Agent": USER_AGENT})
+            for cid, c in clients.items()
+        }
         self._static: dict[str, dict[str, str]] = {}
         if static_file and static_file.exists():
             self._static = json.loads(static_file.read_text())
