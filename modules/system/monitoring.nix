@@ -340,6 +340,9 @@ in {
         port = alertmanagerPort;
         listenAddress = "127.0.0.1";
         
+        # The recipient comes from sops: alertmanager runs envsubst over this
+        # config with the variables from environmentFile.
+        environmentFile = config.sops.templates."alertmanager.env".path;
         configuration = {
           global = {
             smtp_smarthost = "localhost:587";
@@ -357,11 +360,17 @@ in {
           receivers = [{
             name = "default";
             email_configs = [{
-              to = "gaspardetienne97@users.noreply.github.com";
+              to = "$ALERT_EMAIL";
             }];
           }];
         };
       };
+    };
+
+    sops.secrets."personal/email" = lib.mkIf cfg.enableAlerting { };
+    sops.templates."alertmanager.env" = lib.mkIf cfg.enableAlerting {
+      content = "ALERT_EMAIL=${config.sops.placeholder."personal/email"}\n";
+      restartUnits = [ "alertmanager.service" ];
     };
 
     # Grafana dashboard service

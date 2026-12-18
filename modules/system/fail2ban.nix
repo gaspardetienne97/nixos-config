@@ -16,13 +16,15 @@
     
     notificationEmail = lib.mkOption {
       type = lib.types.str;
-      default = "gaspardetienne97@users.noreply.github.com";
+      default = "";
       description = "Email address for security notifications";
     };
     
+    # Off: nothing on this host relays mail, and the jail config cannot read
+    # the address from sops. Bans work either way.
     enableEmailNotifications = lib.mkOption {
       type = lib.types.bool;
-      default = true;
+      default = false;
       description = "Enable email notifications for security events";
     };
   };

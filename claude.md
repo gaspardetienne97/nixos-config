@@ -227,7 +227,7 @@ Services to monitor:
 - Web server metrics (Caddy)
 - Security events (from fail2ban, auditd)
 
-I want email alerts sent to gaspardetienne97@users.noreply.github.com for critical issues.
+I want email alerts sent to my personal address (sops: `personal/email`) for critical issues.
 ```
 
 ### Step 3.2: Configure Service Monitoring

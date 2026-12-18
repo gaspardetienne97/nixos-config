@@ -145,12 +145,6 @@ in
       description = "Authentik domain";
     };
 
-    adminEmail = lib.mkOption {
-      type = lib.types.str;
-      default = "gaspardetienne97@users.noreply.github.com";
-      description = "Administrator email address";
-    };
-
     inviteCli = lib.mkOption {
       type = lib.types.bool;
       default = true;

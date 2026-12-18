@@ -45,7 +45,7 @@ All major options validated successfully:
 1. **Add ACME Configuration to Caddy**
 ```nix
 services.caddy = {
-  email = "gaspardetienne97@users.noreply.github.com";  # Missing from current config
+  email = "<your ACME contact email>";  # Missing from current config
   acmeCA = "https://acme-v02.api.letsencrypt.org/directory";
 };
 ```

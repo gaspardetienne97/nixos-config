@@ -7,6 +7,7 @@
 
 let
   cfg = config.modules.website;
+  hasOwners = cfg.cms.ownerEmails != [ ] || cfg.cms.ownerEmailsSecret != null;
 
   # The build pinned by this flake's lock. Without autoUpdate it is what runs;
   # with autoUpdate it only seeds the profile below on first boot.
@@ -148,6 +149,17 @@ in
         '';
       };
 
+      ownerEmailsSecret = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "personal/email";
+        description = ''
+          A sops key holding owner emails (comma-separated), added to
+          ownerEmails at runtime, so the address never lands in this public
+          repository or the Nix store.
+        '';
+      };
+
       ownerGroup = lib.mkOption {
         type = lib.types.str;
         default = "homelab-admin";
@@ -240,8 +252,8 @@ in
     ];
 
     warnings =
-      lib.optional (cfg.cms.enable && cfg.cms.ownerEmails == [ ])
-        "modules.website.cms is on but cms.ownerEmails is empty, so /admin stays off."
+      lib.optional (cfg.cms.enable && !hasOwners)
+        "modules.website.cms is on but has no owners (cms.ownerEmails, cms.ownerEmailsSecret), so /admin stays off."
       ++ lib.optional (cfg.cms.enable && cfg.cms.ownerGroup == "")
         "modules.website.cms is on but cms.ownerGroup is empty, so /admin stays off.";
 
@@ -286,9 +298,12 @@ in
         AUTHENTIK_ISSUER = "https://${config.modules.authentik.domain}/application/o/personal-website-oidc/";
         AUTHENTIK_CLIENT_ID = "personal-website";
       }
-      // lib.optionalAttrs (cfg.cms.enable && cfg.cms.ownerEmails != [ ]) {
-        # Not secrets; the GitHub token comes through EnvironmentFile.
+      // lib.optionalAttrs (cfg.cms.enable && cfg.cms.ownerEmails != [ ] && cfg.cms.ownerEmailsSecret == null) {
         CMS_OWNER_EMAILS = lib.concatStringsSep "," cfg.cms.ownerEmails;
+      }
+      // lib.optionalAttrs (cfg.cms.enable && hasOwners) {
+        # Not a secret; the GitHub token (and owner emails from sops) come
+        # through EnvironmentFile.
         CMS_OWNER_GROUP = cfg.cms.ownerGroup;
       };
       serviceConfig = {
@@ -412,6 +427,9 @@ in
     # cms_github_token is the fine-grained token the CMS commits with: only
     # the PersonalWebsite repo, Contents read/write, with an expiry.
     sops.secrets = lib.mkMerge [
+      (lib.mkIf (cfg.cms.enable && cfg.cms.ownerEmailsSecret != null) {
+        ${cfg.cms.ownerEmailsSecret} = { };
+      })
       (lib.mkIf cfg.auth.enable {
         "personal-website/better_auth_secret" = {
           owner = "personal-website";
@@ -442,6 +460,8 @@ in
         AUTHENTIK_CLIENT_SECRET=${config.sops.placeholder."personal-website/oidc_client_secret"}
       '' + lib.optionalString cfg.cms.enable ''
         CMS_GITHUB_TOKEN=${config.sops.placeholder."personal-website/cms_github_token"}
+      '' + lib.optionalString (cfg.cms.enable && cfg.cms.ownerEmailsSecret != null) ''
+        CMS_OWNER_EMAILS=${lib.concatStringsSep "," (cfg.cms.ownerEmails ++ [ config.sops.placeholder.${cfg.cms.ownerEmailsSecret} ])}
       '';
       mode = "0400";
       restartUnits = [ "personal-website.service" ];

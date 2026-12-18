@@ -110,7 +110,7 @@
         # the Authentik emails allowed into /admin; empty keeps /admin off.
         cms = {
           enable = true;
-          ownerEmails = [ config.defaultConfigurationOptions.email ];
+          ownerEmailsSecret = "personal/email";
         };
         # Woodshed's MuseScore scores, downloaded here through Orca instead of
         # on the Mac (moved 2026-12-16). The profile is the Orca browser

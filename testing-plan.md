@@ -657,6 +657,6 @@ echo "=== Test Complete ==="
 - Update this testing plan as the infrastructure evolves
 
 **Emergency Contacts:**
-- Primary Admin: gaspardetienne97@users.noreply.github.com
+- Primary Admin: the owner (address in sops, `personal/email`)
 - Infrastructure Documentation: /home/gaspard/nixos-config/README.md
 - Implementation Guide: /home/gaspard/nixos-config/claude.md

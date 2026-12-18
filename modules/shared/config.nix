@@ -9,10 +9,13 @@
     };
     fullName = pkgs.lib.mkOption {
       type = pkgs.lib.types.str;
+      # A handle, not a legal name: this repository is public.
       default = "gaspardetienne97";
     };
     email = pkgs.lib.mkOption {
       type = pkgs.lib.types.str;
+      # GitHub's noreply alias (commits still link to the account). The real
+      # address is in sops (`personal/email`) for the services that mail me.
       default = "gaspardetienne97@users.noreply.github.com";
     };
     homeDirectory = pkgs.lib.mkOption {

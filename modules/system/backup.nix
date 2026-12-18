@@ -19,7 +19,6 @@
 
 let
   # Backup configuration
-  backupEmail = "gaspardetienne97@users.noreply.github.com";
   
   # Backup repositories
   localRepo = "/vault/backups/restic-local";
@@ -110,14 +109,12 @@ in
       description = "Number of daily backups to retain";
     };
     
-    notificationEmail = lib.mkOption {
-      type = lib.types.str;
-      default = backupEmail;
-      description = "Email address for backup notifications";
-    };
   };
 
   config = lib.mkIf config.modules.backup.enable {
+    # Read at runtime by the success mail; root-only.
+    sops.secrets."personal/email" = { };
+
     
     # Install backup packages
     environment.systemPackages = with pkgs; [
@@ -231,7 +228,7 @@ in
         rm -rf /tmp/system-state
         
         # Send success notification
-        ${pkgs.mailutils}/bin/mail -s "✅ Homelab Backup Successful - $(date)" ${config.modules.backup.notificationEmail} <<EOF
+        ${pkgs.mailutils}/bin/mail -s "✅ Homelab Backup Successful - $(date)" "$(cat ${config.sops.secrets."personal/email".path})" <<EOF
         Backup completed successfully at $(date)
         
         Repository: ${localRepo}
@@ -623,7 +620,7 @@ in
         
         ## Emergency Contacts
         
-        - System Administrator: ${config.modules.backup.notificationEmail}
+        - System Administrator: the owner (address in sops, `personal/email`)
         - Backup System Logs: `journalctl -u restic-backups-homelab-local -f`
         - Monitoring Dashboard: https://monitoring.gaspardetienne.com
         

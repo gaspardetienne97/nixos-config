@@ -43,7 +43,7 @@ in
   # GSConnect: KDE Connect for GNOME (clipboard, files, notifications with the
   # phone). Not programs.kdeconnect, which opens 1714-1764 on every interface;
   # tailscale0 is already trusted, so pair over the tailnet by adding
-  # <server tailnet IP> in the phone's KDE Connect app. Declaring enabled-extensions
+  # the server's tailnet IP (`tailscale ip -4`) in the phone's KDE Connect app. Declaring enabled-extensions
   # makes the list Nix-managed: add extensions here, not in the Extensions app.
   dconf.settings."org/gnome/shell" = {
     disable-user-extensions = false;
