@@ -45,7 +45,7 @@
               "${domain}" = viaCaddy;
               "www.${domain}" = viaCaddy;
               "sso.${domain}" = viaCaddy;
-              # Authelia (dormant) - removed in a later cleanup task
+              # Authentik (caddy.nix @auth block).
               "auth.${domain}" = viaCaddy;
             }
             // lib.mapAttrs' (
