@@ -20,6 +20,13 @@
       description = "Email address for security notifications";
     };
     
+    # Bans reported on Telegram (modules.telegramAlerts' homelab-notify).
+    enableTelegramNotifications = lib.mkOption {
+      type = lib.types.bool;
+      default = config.modules.telegramAlerts.enable or false;
+      description = "Send a Telegram message for every ban.";
+    };
+
     # Off: nothing on this host relays mail, and the jail config cannot read
     # the address from sops. Bans work either way.
     enableEmailNotifications = lib.mkOption {
@@ -30,6 +37,22 @@
   };
 
   config = lib.mkIf config.modules.fail2ban.enable {
+    # The "telegram" action used by the jails below: one message per ban.
+    environment.etc."fail2ban/action.d/telegram.conf" =
+      lib.mkIf config.modules.fail2ban.enableTelegramNotifications {
+        text = ''
+          [Definition]
+          actionstart =
+          actionstop =
+          actioncheck =
+          actionban = ${config.modules.telegramAlerts.package}/bin/homelab-notify "fail2ban <name>: banned <ip> after <failures> failures"
+          actionunban =
+
+          [Init]
+          name = default
+        '';
+      };
+
     
     # Install required packages
     environment.systemPackages = with pkgs; [
@@ -72,7 +95,8 @@
             bantime = 3600;
             ignoreip = "127.0.0.1/8 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12";
             action = "iptables-multiport[name=SSH, port=\"ssh\", protocol=tcp]" + 
-                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=SSH, dest=${config.modules.fail2ban.notificationEmail}]");
+                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=SSH, dest=${config.modules.fail2ban.notificationEmail}]") +
+                     (lib.optionalString config.modules.fail2ban.enableTelegramNotifications " telegram[name=SSH]");
           };
         };
         
@@ -88,7 +112,8 @@
             bantime = 86400;
             ignoreip = "127.0.0.1/8 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12";
             action = "iptables-multiport[name=caddy-auth, port=\"http,https\", protocol=tcp]" +
-                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=caddy-auth, dest=${config.modules.fail2ban.notificationEmail}]");
+                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=caddy-auth, dest=${config.modules.fail2ban.notificationEmail}]") +
+                     (lib.optionalString config.modules.fail2ban.enableTelegramNotifications " telegram[name=caddy-auth]");
           };
         };
         
@@ -119,7 +144,8 @@
             bantime = 3600;
             ignoreip = "127.0.0.1/8 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12";
             action = "iptables-multiport[name=nextcloud, port=\"http,https\", protocol=tcp]" +
-                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=nextcloud, dest=${config.modules.fail2ban.notificationEmail}]");
+                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=nextcloud, dest=${config.modules.fail2ban.notificationEmail}]") +
+                     (lib.optionalString config.modules.fail2ban.enableTelegramNotifications " telegram[name=nextcloud]");
           };
         };
         
@@ -135,7 +161,8 @@
             bantime = 7200;
             ignoreip = "127.0.0.1/8 ::1 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12";
             action = "iptables-multiport[name=authentik, port=\"http,https\", protocol=tcp]" +
-                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=authentik, dest=${config.modules.fail2ban.notificationEmail}]");
+                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=authentik, dest=${config.modules.fail2ban.notificationEmail}]") +
+                     (lib.optionalString config.modules.fail2ban.enableTelegramNotifications " telegram[name=authentik]");
           };
         };
         
@@ -164,7 +191,8 @@
             findtime = 86400;
             bantime = 86400;
             action = "iptables-allports[name=kernel]" +
-                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=kernel, dest=${config.modules.fail2ban.notificationEmail}]");
+                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=kernel, dest=${config.modules.fail2ban.notificationEmail}]") +
+                     (lib.optionalString config.modules.fail2ban.enableTelegramNotifications " telegram[name=kernel]");
           };
         };
         
@@ -178,7 +206,8 @@
             findtime = 600;
             bantime = 3600;
             action = "iptables-allports[name=pam-generic]" +
-                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=pam-generic, dest=${config.modules.fail2ban.notificationEmail}]");
+                     (lib.optionalString config.modules.fail2ban.enableEmailNotifications " sendmail-whois[name=pam-generic, dest=${config.modules.fail2ban.notificationEmail}]") +
+                     (lib.optionalString config.modules.fail2ban.enableTelegramNotifications " telegram[name=pam-generic]");
           };
         };
       };

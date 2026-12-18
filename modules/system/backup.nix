@@ -112,9 +112,6 @@ in
   };
 
   config = lib.mkIf config.modules.backup.enable {
-    # Read at runtime by the success mail; root-only.
-    sops.secrets."personal/email" = { };
-
     
     # Install backup packages
     environment.systemPackages = with pkgs; [
@@ -227,20 +224,7 @@ in
         rm -rf /tmp/db-dumps
         rm -rf /tmp/system-state
         
-        # Send success notification
-        ${pkgs.mailutils}/bin/mail -s "✅ Homelab Backup Successful - $(date)" "$(cat ${config.sops.secrets."personal/email".path})" <<EOF
-        Backup completed successfully at $(date)
-        
-        Repository: ${localRepo}
-        Retention: ${toString retention.daily} daily, ${toString retention.weekly} weekly, ${toString retention.monthly} monthly
-        
-        Next backup: $(systemctl show restic-backups-homelab-local.timer --property=NextElapseUSecRealtime --value | cut -d' ' -f1-2)
-        
-        Best regards,
-        Homelab Backup System
-        EOF
-        
-        echo "Backup notification sent"
+        # Success is silent; a failure sends a Telegram alert (telegramAlerts.watchUnits).
       '';
     };
     
@@ -620,7 +604,7 @@ in
         
         ## Emergency Contacts
         
-        - System Administrator: the owner (address in sops, `personal/email`)
+        - System Administrator: alerts on Telegram (modules.telegramAlerts)
         - Backup System Logs: `journalctl -u restic-backups-homelab-local -f`
         - Monitoring Dashboard: https://monitoring.gaspardetienne.com
         

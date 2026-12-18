@@ -340,14 +340,9 @@ in {
         port = alertmanagerPort;
         listenAddress = "127.0.0.1";
         
-        # The recipient comes from sops: alertmanager runs envsubst over this
-        # config with the variables from environmentFile.
-        environmentFile = config.sops.templates."alertmanager.env".path;
+        # Alerts go to Telegram (modules.telegramAlerts' bot and chat); token
+        # and chat ID are handed over as credentials, never in this config.
         configuration = {
-          global = {
-            smtp_smarthost = "localhost:587";
-            smtp_from = "mail@gaspardetienne.com";
-          };
 
           route = {
             group_by = [ "alertname" ];
@@ -359,19 +354,21 @@ in {
 
           receivers = [{
             name = "default";
-            email_configs = [{
-              to = "$ALERT_EMAIL";
+            telegram_configs = [{
+              bot_token_file = "/run/credentials/alertmanager.service/telegram-token";
+              chat_id_file = "/run/credentials/alertmanager.service/telegram-chat";
+              parse_mode = "HTML";
+              send_resolved = true;
             }];
           }];
         };
       };
     };
 
-    sops.secrets."personal/email" = lib.mkIf cfg.enableAlerting { };
-    sops.templates."alertmanager.env" = lib.mkIf cfg.enableAlerting {
-      content = "ALERT_EMAIL=${config.sops.placeholder."personal/email"}\n";
-      restartUnits = [ "alertmanager.service" ];
-    };
+    systemd.services.alertmanager.serviceConfig.LoadCredential = lib.mkIf cfg.enableAlerting [
+      "telegram-token:${config.sops.secrets."alerts/telegram_bot_token".path}"
+      "telegram-chat:${config.sops.secrets."alerts/telegram_chat_id".path}"
+    ];
 
     # Grafana dashboard service
     services.grafana = lib.mkIf cfg.enableGrafana {
