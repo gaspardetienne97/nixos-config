@@ -6,8 +6,6 @@
   pkgs,
   config,
   emdash,
-  codex-nixos,
-  codex-nixos-src,
   nix-minecraft,
   nix-agent,
   ...
@@ -25,6 +23,7 @@
     ../../modules/system/backup.nix
     ../../modules/system/firefly.nix
     ../../modules/system/ollama.nix
+    ../../modules/system/nvidia.nix
     ../../modules/system/authentik.nix
     ../../modules/system/nextcloud.nix
     ../../modules/system/nixarr.nix
@@ -38,6 +37,8 @@
     ../../modules/system/tailscale.nix
     ../../modules/system/minecraft.nix
     ../../modules/system/headscale.nix
+    ../../modules/system/changedetection.nix
+    ../../modules/second-brain
     ./hardware-configuration.nix
   ];
 
@@ -51,6 +52,8 @@
       backup.enable = true;
       #firefly.enable = true;
       ollama.enable = true;
+      changedetection.enable = true;
+      nvidia.enable = true;
       authentik = {
         enable = true;
         # Public identifier, not a secret. Its client secret lives in sops as
@@ -84,15 +87,21 @@
         # and this list decides who may join. Add friends as username = UUID.
         whitelist = { };
       };
-      #nextcloud.enable = true;
+      nextcloud.enable = true;
       homepage.enable = true;
       nixarr.enable = true;
       grimmory.enable = true;
       grimmory.settingsSync.enable = true;
+      grimmory.oidc.enable = true;
       navidrome.enable = true;
       immich.enable = true;
       website = {
         enable = true;
+        # Sign-in via Authentik (Better Auth). Secrets live in sops as
+        # personal-website/{better_auth_secret,oidc_client_secret}; the
+        # authentik side reads the same client secret through a rendered
+        # EnvironmentFile (see modules/system/personal-website.nix).
+        auth.enable = true;
         # Follow GitHub main, so CMS saves go live without a system rebuild.
         # Rollback steps are on the option in personal-website.nix.
         autoUpdate.enable = true;
@@ -100,8 +109,8 @@
         # sops (handoff/homelab-cms.md in the website repo). ownerEmails are
         # the Authentik emails allowed into /admin; empty keeps /admin off.
         cms = {
-          enable = false;
-          ownerEmails = [ ];
+          enable = true;
+          ownerEmails = [ config.defaultConfigurationOptions.email ];
         };
         # Woodshed's MuseScore scores, downloaded here through Orca instead of
         # on the Mac (moved 2026-12-16). The profile is the Orca browser
@@ -113,6 +122,21 @@
           nightly = true;
           orcaProfile = "c1774073-0fcc-43ba-be71-b234bcfffab6";
         };
+      };
+      # Second-brain agent v2: Hermes on Telegram + git-backed vault toolkit;
+      # design in docs/plans/2026-12-06-second-brain-agent-design.md.
+      secondBrain = {
+        enable = true;
+        nextcloudUser = "gaspardetienne97";
+        mcp.calendarId = "personal";
+        mcp.officeAccounts = [ "google" "outlook" "outlook-hotmail" "outlook-personal" ];
+        # sba-mcp: the vault for every agent (Phase 2).
+        mcp.enable = true;
+        # Never visible to work agents, whatever a note's `access` says.
+        privateFolders = [
+          "copilot"
+          "copilot-custom-prompts"
+        ];
       };
       # qbittorrent.enable = true;
     };
@@ -210,6 +234,9 @@
       "wheel"
       "docker"
     ];
+    # Start user services (e.g. the t3code server in home.nix) at boot and
+    # keep them running after logout.
+    linger = true;
     # SSH keys allowed to log in as gaspard (passwords are off; see
     # modules/system/security.nix). The key has a non-default name; the Mac's
     # ~/.ssh/config maps `ssh homelab` (and the tailnet IP/names) to it.
@@ -281,7 +308,6 @@
     (import ../../overlays/immich-go.nix)
     (import ../../overlays/sudo-mcp.nix)
     ((import ../../overlays/emdash.nix) emdash)
-    ((import ../../overlays/codex.nix) codex-nixos codex-nixos-src)
   ];
 
   # List packages installed in system profile. To search, run:
