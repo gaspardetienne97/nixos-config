@@ -83,4 +83,7 @@ workflow(
 if owner:
     promoted = User.objects.filter(username=owner).update(is_superuser=True, is_staff=True)
     print(f"owner {owner}: {'superuser' if promoted else 'not signed in yet'}")
+    if not promoted:
+        others = list(User.objects.exclude(username__in=["sba", "admin", "AnonymousUser"]).values_list("username", flat=True))
+        print(f"other accounts: {others or 'none'}")
 print("paperless setup done")
