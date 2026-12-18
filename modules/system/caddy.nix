@@ -69,9 +69,11 @@
       # Per-service blocks are generated from the homelab.services registry
       # (modules/shared/homelab-services.nix); auth = "oidc"/"public" services
       # get no forward auth (e.g. Jellyfin/Immich/Grafana handle SSO natively).
-      # One fixed name: Alloy tails it into Loki.
+      # One fixed name: Alloy (in the caddy group) tails it into Loki. Caddy
+      # creates log files 0600 unless told otherwise.
       virtualHosts.":8090".logFormat = ''
         output file /var/log/caddy/access.log {
+          mode 0640
           roll_size 50MiB
           roll_keep 10
           roll_keep_for 720h
