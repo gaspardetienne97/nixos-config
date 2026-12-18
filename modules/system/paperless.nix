@@ -67,8 +67,11 @@ in
     # with PKCE as well.
     sops.templates."paperless.env" = {
       owner = pcfg.user;
+      # Single quotes: paperless-manage *sources* this file in bash, which
+      # would strip the JSON's double quotes (and the error then printed the
+      # whole value, secret included). systemd keeps the inner quotes too.
       content = ''
-        PAPERLESS_SOCIALACCOUNT_PROVIDERS=${
+        PAPERLESS_SOCIALACCOUNT_PROVIDERS='${
           builtins.toJSON {
             openid_connect = {
               OAUTH_PKCE_ENABLED = true;
@@ -83,7 +86,7 @@ in
               ];
             };
           }
-        }
+        }'
       '';
     };
 
@@ -122,6 +125,8 @@ in
         PAPERLESS_OCR_LANGUAGE = lib.concatStringsSep "+" languages;
         PAPERLESS_CONSUMER_RECURSIVE = true;
         PAPERLESS_TRUSTED_PROXIES = "127.0.0.1";
+        # sba-mcp calls the API on loopback, Host 127.0.0.1:28981.
+        PAPERLESS_ALLOWED_HOSTS = "${host},127.0.0.1,localhost";
         PAPERLESS_USE_X_FORWARD_HOST = true;
         PAPERLESS_USE_X_FORWARD_PORT = true;
 
