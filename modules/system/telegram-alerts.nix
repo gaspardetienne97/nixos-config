@@ -65,10 +65,20 @@ in
         # One instance per failed unit: "notify-failure@<unit>.service".
         "notify-failure@" = {
           description = "Telegram alert: %i failed";
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${notify}/bin/homelab-notify \"%i failed. Logs: journalctl -u %i\"";
-          };
+          # A service that is running again a minute later was restarted (a
+          # deploy stops Hermes with exit 1, then starts it): no alert. A
+          # failed oneshot, or a crash loop that gave up, is still down.
+          scriptArgs = "%i";
+          path = [ config.systemd.package ];
+          script = ''
+            sleep 60
+            if systemctl is-active --quiet "$1"; then
+              echo "$1 is running again; no alert"
+              exit 0
+            fi
+            ${notify}/bin/homelab-notify "$1 failed. Logs: journalctl -u $1"
+          '';
+          serviceConfig.Type = "oneshot";
         };
       };
   };

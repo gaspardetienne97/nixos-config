@@ -178,7 +178,10 @@ in {
           enable = true;
           port = 9187;
           listenAddress = "127.0.0.1";
-          dataSourceName = "postgresql:///nextcloud?host=/run/postgresql&user=postgres";
+          # Peer auth: the exporter has to run as postgres to log in as it
+          # (as its own user it never connected: pg_up was 0).
+          runAsLocalSuperUser = true;
+          dataSourceName = "user=postgres host=/run/postgresql dbname=postgres sslmode=disable";
         };
 
         redis = {
@@ -303,6 +306,14 @@ in {
                   annotations:
                     summary: "High memory usage detected"
                     description: "Memory usage is above 85% for more than 5 minutes"
+
+                - alert: PostgresDown
+                  expr: pg_up == 0
+                  for: 5m
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "PostgreSQL is unreachable for the exporter"
 
                 - alert: ServiceDown
                   expr: up == 0
