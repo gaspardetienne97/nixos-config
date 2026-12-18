@@ -1,0 +1,8 @@
+# Nix build links
+result
+result-*
+# Python caches
+__pycache__/
+*.pyc
+# Browser-automation logs
+.playwright-mcp/
