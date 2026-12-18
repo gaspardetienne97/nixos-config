@@ -10,6 +10,7 @@
     ./nextcloud-vault.nix
     ./stt.nix
     ./mcp.nix
+    ./fallback.nix
   ];
 
   options.modules.secondBrain = {
