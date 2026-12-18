@@ -187,6 +187,14 @@ in {
           listenAddress = "127.0.0.1";
           extraFlags = [ "--redis.addr=redis://localhost:6379" ];
         };
+
+        # SMART health of every disk (autodiscovered: the two NVMe drives).
+        # smartctl runs at most once per maxInterval, whatever the scrape rate.
+        smartctl = {
+          enable = true;
+          listenAddress = "127.0.0.1";
+          maxInterval = "5m";
+        };
       };
 
       scrapeConfigs = [
@@ -254,7 +262,8 @@ in {
         }
       ]
       # Exporters nixarr's monitoring module runs (bound to 127.0.0.1 in
-      # nixarr.nix). Scraped, so their health shows up and ServiceDown covers them.
+      # nixarr.nix), and SMART. Scraped, so their health shows up and
+      # ServiceDown covers them.
       ++ map
         (e: {
           job_name = e;
@@ -269,6 +278,7 @@ in {
           "exportarr-prowlarr"
           "systemd"
           "wireguard"
+          "smartctl"
         ]);
 
       ruleFiles = [
@@ -358,6 +368,65 @@ in {
                     severity: warning
                   annotations:
                     summary: "Backup metrics have not been updated for over an hour (backup-metrics.timer)"
+
+            # NVMe health from smartctl_exporter. A drive that fails its own
+            # self-assessment, raises a critical warning or runs out of spare
+            # blocks is on its way out: back up and replace it.
+            - name: disk.rules
+              rules:
+                - alert: DiskSmartFailed
+                  expr: smartctl_device_smart_status != 1
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "{{ $labels.device }} fails its SMART health check"
+                    description: "smartctl -a /dev/{{ $labels.device }}"
+
+                - alert: DiskCriticalWarning
+                  expr: smartctl_device_critical_warning > 0
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "{{ $labels.device }} raised an NVMe critical warning ({{ $value }})"
+                    description: "smartctl -a /dev/{{ $labels.device }}"
+
+                - alert: DiskSpareLow
+                  expr: smartctl_device_available_spare <= on(device) smartctl_device_available_spare_threshold
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "{{ $labels.device }} is at its spare-block threshold ({{ $value }}% left)"
+
+                - alert: DiskWearHigh
+                  expr: smartctl_device_percentage_used > 80
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "{{ $labels.device }} has used {{ $value }}% of its rated endurance"
+
+                - alert: DiskMediaErrors
+                  expr: increase(smartctl_device_media_errors[1h]) > 0
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "{{ $labels.device }} logged new media errors"
+                    description: "smartctl -a /dev/{{ $labels.device }}"
+
+                - alert: DiskTemperatureHigh
+                  expr: smartctl_device_temperature{temperature_type="current"} > 70
+                  for: 15m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "{{ $labels.device }} is at {{ $value }}°C"
+
+                - alert: SmartMetricsMissing
+                  expr: absent(smartctl_device_smart_status)
+                  for: 30m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "smartctl_exporter reports no disks"
 
             # SSO breaks silently: an expired signing certificate or a provider
             # that lost its key only surfaces when someone fails to log in, and
