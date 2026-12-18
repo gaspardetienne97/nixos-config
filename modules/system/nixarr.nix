@@ -601,7 +601,9 @@ in
       radarr.exporter.listenAddr = "127.0.0.1";
       lidarr.exporter.listenAddr = "127.0.0.1";
       prowlarr.exporter.listenAddr = "127.0.0.1";
-      wireguard.exporter.listenAddr = "127.0.0.1";
+      # Not the WireGuard exporter: it runs inside the "wg" namespace, reached
+      # through VPN-Confinement's port forward, so it must listen on all of
+      # the namespace's addresses (127.0.0.1 there broke the scrape with 502).
 
       # Quality management - Recyclarr (trash-guides defaults)
       # API keys are injected automatically via SONARR_API_KEY / RADARR_API_KEY env vars.

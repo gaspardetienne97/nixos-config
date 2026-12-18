@@ -555,7 +555,16 @@ in {
         # Advertise loopback: gRPC listens only there, and the auto-detected
         # LAN address made the querier fail to reach its own frontend, so every
         # log query (Grafana's included) hung.
-        common.instance_addr = "127.0.0.1";
+        # Setting `common` also makes it the default for every ring, whose
+        # default store is Consul: keep them all in memory, single instance.
+        common = {
+          instance_addr = "127.0.0.1";
+          replication_factor = 1;
+          ring = {
+            instance_addr = "127.0.0.1";
+            kvstore.store = "inmemory";
+          };
+        };
         frontend.address = "127.0.0.1";
 
         auth_enabled = false;
