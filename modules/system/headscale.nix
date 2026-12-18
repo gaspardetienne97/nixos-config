@@ -111,6 +111,34 @@ in
       };
     };
 
+    # headscale resolves the OIDC issuer during startup and exits if authentik
+    # is not yet serving its discovery document. On a switch systemd restarts
+    # both at once, so headscale crash-looped 15 times over ~75s waiting for
+    # authentik -- which also makes `nh` exit non-zero and masks real unit
+    # failures. Wait for discovery rather than leaning on Restart=.
+    systemd.services.headscale = {
+      after = [ "authentik.service" ];
+      wants = [ "authentik.service" ];
+      serviceConfig = {
+        # The poll below can take up to 2 minutes; the default 90s start
+        # timeout would kill it first.
+        TimeoutStartSec = 300;
+        ExecStartPre = [
+          "${pkgs.writeShellScript "wait-for-authentik-oidc" ''
+            url="https://${authentikDomain}/application/o/headscale-oidc/.well-known/openid-configuration"
+            for _ in $(seq 1 60); do
+              if ${lib.getExe pkgs.curl} -fsS --max-time 5 -o /dev/null "$url"; then
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "authentik OIDC discovery unreachable after 120s: $url" >&2
+            exit 1
+          ''}"
+        ];
+      };
+    };
+
     sops.secrets."headscale/oidc_client_secret" = {
       owner = "headscale";
       group = "headscale";
