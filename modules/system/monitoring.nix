@@ -252,7 +252,24 @@ in {
           }];
           metrics_path = "/metrics";
         }
-      ];
+      ]
+      # Exporters nixarr's monitoring module runs (bound to 127.0.0.1 in
+      # nixarr.nix). Scraped, so their health shows up and ServiceDown covers them.
+      ++ map
+        (e: {
+          job_name = e;
+          static_configs = [{
+            targets = [ "127.0.0.1:${toString config.services.prometheus.exporters.${e}.port}" ];
+          }];
+        })
+        (lib.filter (e: config.services.prometheus.exporters.${e}.enable or false) [
+          "exportarr-sonarr"
+          "exportarr-radarr"
+          "exportarr-lidarr"
+          "exportarr-prowlarr"
+          "systemd"
+          "wireguard"
+        ]);
 
       ruleFiles = [
         (pkgs.writeText "homelab-alerts.yml" ''
@@ -285,6 +302,62 @@ in {
                   annotations:
                     summary: "Service is down"
                     description: "{{ $labels.job }} service is down"
+
+            - name: host.rules
+              rules:
+                - alert: DiskSpaceLow
+                  expr: |
+                    node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|overlay|squashfs|nsfs|fuse.*"}
+                      / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|overlay|squashfs|nsfs|fuse.*"} < 0.10
+                  for: 15m
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "Disk space low on {{ $labels.mountpoint }}"
+                    description: "{{ $labels.mountpoint }} has {{ $value | humanizePercentage }} free."
+
+                - alert: DiskFillingUp
+                  expr: |
+                    predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|overlay|squashfs|nsfs|fuse.*"}[6h], 24 * 3600) < 0
+                      and node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|overlay|squashfs|nsfs|fuse.*"}
+                        / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|overlay|squashfs|nsfs|fuse.*"} < 0.25
+                  for: 1h
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "{{ $labels.mountpoint }} will be full within a day"
+
+                # The units in modules.telegramAlerts.watchUnits already alert
+                # the moment they fail (OnFailure); this catches every other one.
+                - alert: SystemdUnitFailed
+                  expr: node_systemd_unit_state{state="failed", name!~"(${lib.concatStringsSep "|" (config.modules.telegramAlerts.watchUnits or [ ])})[.]service"} == 1
+                  for: 5m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "{{ $labels.name }} failed"
+                    description: "journalctl -u {{ $labels.name }}"
+
+            - name: backup.rules
+              rules:
+                - alert: BackupTooOld
+                  expr: |
+                    (time() - backup_last_success_timestamp_seconds{repository="local"} > 36 * 3600
+                      or time() - backup_last_success_timestamp_seconds{repository="remote"} > 8 * 86400)
+                    and backup_last_success_timestamp_seconds > 0
+                  for: 30m
+                  labels:
+                    severity: critical
+                  annotations:
+                    summary: "No successful {{ $labels.repository }} backup for {{ $value | humanizeDuration }}"
+
+                - alert: BackupMetricsStale
+                  expr: time() - node_textfile_mtime_seconds{file=~".*backup.prom"} > 3600
+                  for: 15m
+                  labels:
+                    severity: warning
+                  annotations:
+                    summary: "Backup metrics have not been updated for over an hour (backup-metrics.timer)"
 
             # SSO breaks silently: an expired signing certificate or a provider
             # that lost its key only surfaces when someone fails to log in, and
@@ -348,7 +421,7 @@ in {
             group_by = [ "alertname" ];
             group_wait = "10s";
             group_interval = "10s";
-            repeat_interval = "1h";
+            repeat_interval = "12h";
             receiver = "default";
           };
 
@@ -479,6 +552,12 @@ in {
           grpc_listen_address = "127.0.0.1";
         };
 
+        # Advertise loopback: gRPC listens only there, and the auto-detected
+        # LAN address made the querier fail to reach its own frontend, so every
+        # log query (Grafana's included) hung.
+        common.instance_addr = "127.0.0.1";
+        frontend.address = "127.0.0.1";
+
         auth_enabled = false;
 
         ingester = {
@@ -568,6 +647,9 @@ in {
     };
 
     # Grafana Alloy log shipping (replacing deprecated Promtail)
+    # Caddy's log files are caddy:caddy 0640.
+    systemd.services.alloy.serviceConfig.SupplementaryGroups = lib.mkIf cfg.enableLoki [ "caddy" ];
+
     services.alloy = lib.mkIf cfg.enableLoki {
       enable = true;
       configPath = pkgs.writeText "alloy-config.alloy" ''
@@ -616,13 +698,7 @@ in {
           forward_to = [loki.write.default.receiver]
         }
 
-        // File logs source for security logs
-        loki.source.file "security" {
-          targets = [
-            {__path__ = "/var/log/fail2ban.log", job = "security", host = "homelab"},
-          ]
-          forward_to = [loki.write.default.receiver]
-        }
+        // fail2ban logs to the journal (picked up above), not to a file.
       '';
     };
 

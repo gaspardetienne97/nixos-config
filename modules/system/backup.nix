@@ -654,100 +654,60 @@ in
       "d /vault/backups/restic-remote 0755 root root -"
     ];
     
-    # Backup monitoring for Prometheus
-    systemd.services.backup-metrics-exporter = lib.mkIf config.modules.backup.enableMonitoring {
-      description = "Backup Metrics Exporter for Prometheus";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" ];
-      
-      serviceConfig = {
-        Type = "simple";
-        User = "backup-metrics";
-        Group = "backup-metrics";
-        ExecStart = pkgs.writeShellScript "backup-metrics-exporter" ''
-          #!/bin/bash
-          
-          PORT=9200
-          
-          while true; do
-            echo -e "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n$(
-              echo "# HELP backup_last_success_timestamp Unix timestamp of last successful backup"
-              echo "# TYPE backup_last_success_timestamp gauge"
-              
-              # Check last successful backup timestamp
-              if systemctl is-active restic-backups-homelab-local >/dev/null; then
-                last_success=$(systemctl show restic-backups-homelab-local --property=ActiveEnterTimestamp --value | date -d - +%s 2>/dev/null || echo 0)
-                echo "backup_last_success_timestamp{repository=\"local\"} $last_success"
+    # Backup facts for Prometheus through node exporter's textfile collector
+    # (monitoring.nix reads /var/lib/prometheus-node-exporter-textfile): the
+    # last successful run per repository and each repository's size. Replaces
+    # an nc-based HTTP exporter that never served (nc was not installed) and
+    # only reported a backup while it was running.
+    systemd.services.backup-metrics = lib.mkIf config.modules.backup.enableMonitoring {
+      description = "Write backup metrics for Prometheus";
+      path = [
+        pkgs.coreutils
+        pkgs.gnused
+        pkgs.systemd
+      ];
+      serviceConfig.Type = "oneshot";
+      script = ''
+        dir=/var/lib/prometheus-node-exporter-textfile
+        out=$dir/backup.prom
+        prev=$(cat "$out" 2>/dev/null || true)
+        tmp=$(mktemp "$dir/.backup.prom.XXXXXX")
+        {
+          echo "# HELP backup_last_success_timestamp_seconds When the repository's last backup finished successfully."
+          echo "# TYPE backup_last_success_timestamp_seconds gauge"
+          for repo in local remote; do
+            unit=restic-backups-homelab-$repo.service
+            [ "$(systemctl show "$unit" -p LoadState --value)" = loaded ] || continue
+            # Kept across runs and reboots: systemd only knows the last run since boot.
+            last=$(sed -n "s/^backup_last_success_timestamp_seconds{repository=\"$repo\"} //p" <<<"$prev")
+            last=''${last:-0}
+            if [ "$(systemctl show "$unit" -p ActiveState --value)" != activating ] &&
+               [ "$(systemctl show "$unit" -p Result --value)" = success ]; then
+              exited=$(systemctl show "$unit" -p ExecMainExitTimestamp --value)
+              if [ -n "$exited" ] && t=$(date -d "$exited" +%s) && [ "$t" -gt "$last" ]; then
+                last=$t
               fi
-              
-              ${lib.optionalString config.modules.backup.enableRemoteBackup ''
-                if systemctl is-active restic-backups-homelab-remote >/dev/null; then
-                  last_success=$(systemctl show restic-backups-homelab-remote --property=ActiveEnterTimestamp --value | date -d - +%s 2>/dev/null || echo 0)
-                  echo "backup_last_success_timestamp{repository=\"remote\"} $last_success"
-                fi
-              ''}
-              
-              echo "# HELP backup_repository_size_bytes Size of backup repository in bytes"
-              echo "# TYPE backup_repository_size_bytes gauge"
-              
-              # Repository sizes
-              if [ -d "${localRepo}" ]; then
-                size=$(du -sb "${localRepo}" 2>/dev/null | cut -f1 || echo 0)
-                echo "backup_repository_size_bytes{repository=\"local\"} $size"
-              fi
-              
-              ${lib.optionalString config.modules.backup.enableRemoteBackup ''
-                if [ -d "${remoteRepo}" ]; then
-                  size=$(du -sb "${remoteRepo}" 2>/dev/null | cut -f1 || echo 0)
-                  echo "backup_repository_size_bytes{repository=\"remote\"} $size"
-                fi
-              ''}
-              
-              echo "# HELP backup_service_status Status of backup services (1=active, 0=inactive)"
-              echo "# TYPE backup_service_status gauge"
-              
-              for service in restic-backups-homelab-local restic-backups-homelab-remote database-backup; do
-                if systemctl list-units --full --state=loaded | grep -q "$service.service"; then
-                  status=$(systemctl is-active "$service" >/dev/null && echo 1 || echo 0)
-                  echo "backup_service_status{service=\"$service\"} $status"
-                fi
-              done
-            )" | nc -l -p $PORT -q 1
+            fi
+            echo "backup_last_success_timestamp_seconds{repository=\"$repo\"} $last"
           done
-        '';
-        
-        Restart = "always";
-        RestartSec = "10s";
-        
-        # Security hardening
-        PrivateTmp = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        NoNewPrivileges = true;
-        ReadOnlyPaths = [ "/vault/backups" ];
+          echo "# HELP backup_repository_size_bytes Size of the repository on disk."
+          echo "# TYPE backup_repository_size_bytes gauge"
+          for pair in "local:${localRepo}" "remote:${remoteRepo}"; do
+            repo=''${pair%%:*}; path=''${pair#*:}
+            [ -d "$path" ] || continue
+            echo "backup_repository_size_bytes{repository=\"$repo\"} $(du -sb "$path" | cut -f1)"
+          done
+        } > "$tmp"
+        chmod 0644 "$tmp"
+        mv "$tmp" "$out"
+      '';
+    };
+    systemd.timers.backup-metrics = lib.mkIf config.modules.backup.enableMonitoring {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "2min";
+        OnUnitActiveSec = "15min";
       };
     };
-    
-    # Create backup metrics user
-    users.users.backup-metrics = lib.mkIf config.modules.backup.enableMonitoring {
-      isSystemUser = true;
-      group = "backup-metrics";
-    };
-    users.groups.backup-metrics = lib.mkIf config.modules.backup.enableMonitoring {};
-    
-    # Add backup metrics to Prometheus scraping
-    services.prometheus.scrapeConfigs = lib.mkIf config.modules.backup.enableMonitoring [
-      {
-        job_name = "backup-metrics";
-        static_configs = [{
-          targets = [ "127.0.0.1:9200" ];
-          labels = {
-            service = "backup";
-            environment = "production";
-          };
-        }];
-        scrape_interval = "60s";
-      }
-    ];
   };
 }

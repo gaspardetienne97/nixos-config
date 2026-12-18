@@ -392,6 +392,20 @@ in
     ];
 
     # NixArr main configuration
+    # Exporters nixarr enables, on loopback: the systemd exporter defaults to
+    # 0.0.0.0, and NixOS's exportarr module ignores listenAddress (exportarr
+    # binds to $INTERFACE, default 0.0.0.0).
+    services.prometheus.exporters =
+      lib.genAttrs [
+        "exportarr-sonarr"
+        "exportarr-radarr"
+        "exportarr-lidarr"
+        "exportarr-prowlarr"
+      ] (_: { environment.INTERFACE = "127.0.0.1"; })
+      // {
+        systemd.listenAddress = "127.0.0.1";
+      };
+
     nixarr = {
       enable = true;
 
@@ -580,8 +594,14 @@ in
       seerr.enable = true;
       seerr.package = import ./seerr-preview.nix { inherit pkgs; };
 
-      # Prometheus exporters for all services
+      # Prometheus exporters for all services, scraped by monitoring.nix.
+      # Loopback only: nixarr defaults them to 0.0.0.0.
       exporters.enable = true;
+      sonarr.exporter.listenAddr = "127.0.0.1";
+      radarr.exporter.listenAddr = "127.0.0.1";
+      lidarr.exporter.listenAddr = "127.0.0.1";
+      prowlarr.exporter.listenAddr = "127.0.0.1";
+      wireguard.exporter.listenAddr = "127.0.0.1";
 
       # Quality management - Recyclarr (trash-guides defaults)
       # API keys are injected automatically via SONARR_API_KEY / RADARR_API_KEY env vars.
