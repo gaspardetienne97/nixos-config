@@ -15,7 +15,7 @@ pytestmark = pytest.mark.anyio
 
 TOOLS = {
     "briefing", "search", "read", "recent", "lists", "remember", "add_to_list", "capture", "dump",
-    "add_task", "list_tasks", "complete_task", "undo",
+    "add_task", "list_tasks", "update_task", "complete_task", "undo",
 }  # fmt: skip
 
 

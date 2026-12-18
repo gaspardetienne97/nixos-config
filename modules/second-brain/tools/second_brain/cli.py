@@ -475,6 +475,12 @@ def task_main() -> None:
     done = sub.add_parser("done")
     done.add_argument("id")
     done.add_argument("--note")
+    up = sub.add_parser("update", help="retitle, move or clear the due date, or append a note")
+    up.add_argument("id")
+    up.add_argument("--title")
+    up.add_argument("--due", help="YYYY-MM-DD")
+    up.add_argument("--clear-due", action="store_true")
+    up.add_argument("--note", help="appended with today's date; existing notes are kept")
     a = p.parse_args()
 
     from . import mcp_local
@@ -486,6 +492,10 @@ def task_main() -> None:
             return mcp_local.call(sock, "add_task", {k: v for k, v in args.items() if v is not None})
         if a.cmd == "list":
             return {"tasks": mcp_local.call(sock, "list_tasks", {"status": a.status})}
+        if a.cmd == "update":
+            args = {"task_id": a.id, "title": a.title, "due": a.due, "note": a.note}
+            args = {k: v for k, v in args.items() if v is not None} | ({"clear_due": True} if a.clear_due else {})
+            return mcp_local.call(sock, "update_task", args)
         return mcp_local.call(sock, "complete_task", {"task_id": a.id, **({"note": a.note} if a.note else {})})
 
     run_cli(run)

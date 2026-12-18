@@ -372,6 +372,16 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
 
     @app.tool()
     @_errors
+    def update_task(
+        task_id: str, title: str | None = None, due: str | None = None, clear_due: bool = False,
+        note: str | None = None, agent: str | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """Retitle a task, move its due date (YYYY-MM-DD) or clear it, or append a dated note.
+        Existing notes are kept; tasks are never deleted here."""
+        return api.update_task(cfg, writer(agent), task_store(), task_id, title, due, clear_due, note)
+
+    @app.tool()
+    @_errors
     def complete_task(task_id: str, note: str | None = None, agent: str | None = None) -> dict[str, Any]:
         """Mark a task done, optionally with a closing note."""
         return api.complete_task(cfg, writer(agent), task_store(), task_id, note)

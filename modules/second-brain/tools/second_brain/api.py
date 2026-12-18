@@ -188,6 +188,13 @@ def list_tasks(cfg: Config, caller: Caller, store: tasks.Store, status: str = "o
     return tasks.listing(store, status, caller.scope)
 
 
+def update_task(
+    cfg: Config, caller: Caller, store: tasks.Store, task_id: str, title: str | None = None,
+    due: str | None = None, clear_due: bool = False, note: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    return tasks.update(store, task_id, caller.scope, caller.label, title=title, due=due, clear_due=clear_due, note=note)
+
+
 def complete_task(
     cfg: Config, caller: Caller, store: tasks.Store, task_id: str, note: str | None = None
 ) -> dict[str, Any]:

@@ -514,7 +514,12 @@ def test_task_cli_through_the_local_socket(monkeypatch, capsys, cfg, tmp_path):
         assert code == 0 and out["title"] == "Call the luthier" and out["scope"] == "personal", out
         code, out = run(monkeypatch, capsys, cfg, ["sba-task", "list"])
         assert [x["title"] for x in out["tasks"]] == ["Call the luthier"]
-        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "done", out["tasks"][0]["id"], "--note", "booked"])
+        tid = out["tasks"][0]["id"]
+        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "update", tid, "--due", "2026-12-21", "--note", "moved"])
+        assert code == 0 and out["due"] == "2026-12-21" and out["notes"].endswith("moved"), out
+        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "update", tid, "--clear-due"])
+        assert code == 0 and out["due"] is None, out
+        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "done", tid, "--note", "booked"])
         assert code == 0 and out["done"] is True
         code, out = run(monkeypatch, capsys, cfg, ["sba-task", "add", "x", "--due", "tomorrow"])
         assert code == 1 and "YYYY-MM-DD" in out["error"]
