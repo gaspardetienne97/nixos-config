@@ -1,6 +1,6 @@
 # Hermes on Telegram, ChatGPT Plus (openai-codex OAuth).
 # Enforcement is by construction: the unit's mounts decide what the agent can
-# write, config.yaml/.env are read-only inside the unit, and the vault-* tools
+# write, config.yaml/.env are read-only inside the unit, and the sba-* tools
 # are the only sanctioned writers (path policy + compare-and-swap + git).
 {
   config,
@@ -12,60 +12,29 @@ let
   cfg = config.modules.secondBrain;
   hcfg = config.services.hermes-agent;
   hermesHome = "${hcfg.stateDir}/.hermes";
-  stateDir = "${hcfg.stateDir}/second-brain";
+  stateDir = "${hcfg.stateDir}/sba";
   notesDir = "${hcfg.stateDir}/workspace/notes";
 
-  # Hardening shared by the gateway and second-brain-init (one list, no
-  # drift). It tightens the module's own (ProtectSystem=strict, writable
-  # stateDir/workingDirectory, ProtectHome=false); the terminal tool runs in
-  # the gateway's sandbox, so these limits bind the agent too.
-  sandbox = {
-    ProtectHome = lib.mkForce true;
-    PrivateDevices = true;
-    ProtectProc = "invisible";
-    ProtectKernelTunables = true;
-    ProtectKernelModules = true;
-    ProtectKernelLogs = true;
-    ProtectControlGroups = true;
-    ProtectClock = true;
-    ProtectHostname = true;
-    RestrictNamespaces = true;
-    RestrictRealtime = true;
-    RestrictSUIDSGID = true;
-    LockPersonality = true;
-    CapabilityBoundingSet = "";
-    AmbientCapabilities = "";
-    SystemCallArchitectures = "native";
-    # @pkey: deno (yt-dlp's JS runtime for YouTube challenges) calls
-    # pkey_alloc/pkey_mprotect and dies with SIGSYS (status 31) without it.
-    SystemCallFilter = [
-      "@system-service"
-      "@pkey"
-    ];
-    # Local daemons reachable over Unix sockets (tailscaled's LocalAPI,
-    # PostgreSQL, Avahi, CUPS), which no IP filter covers; `-` tolerates the
-    # ones not running.
-    InaccessiblePaths = [
-      "-/run/tailscale"
-      "-/run/postgresql"
-      "-/run/avahi-daemon"
-      "-/run/cups"
-    ];
-  };
+  sandbox = import ./sandbox.nix { inherit lib; };
 
   tools = pkgs.callPackage ./tools/package.nix {
     settings = {
       SB_VAULT_DIR = cfg.vaultDir;
       SB_STATE_DIR = stateDir;
       # Where the gateway caches Telegram attachments (doc_<hex>_<name>), with
-      # HERMES_HOME=<stateDir>/.hermes: the only local files vault-extract reads.
+      # HERMES_HOME=<stateDir>/.hermes: the only local files sba-extract reads.
       SB_DOCUMENT_DIR = "${hermesHome}/cache/documents";
-      # Downloaded (~480 MB) on first use into <state>/whisper-models,
-      # separate from Hermes' own voice-note STT cache.
-      SB_WHISPER_MODEL = "small";
-      # CPU-only: `small`/int8 runs near real time, so cap at 45 min of
-      # caption-less audio (memory ~1 GB at the cap).
+      # Cap on audio sent to the transcription service (45 min).
       SB_WHISPER_MAX_SECONDS = "2700";
+      SB_STT_SOCKET = "/run/sba/stt.sock";
+      # 52 min: see the timeout comment in stt.nix.
+      SB_STT_TIMEOUT = "3120";
+      SB_PRIVATE_FOLDERS = builtins.toJSON cfg.privateFolders;
+    }
+    // lib.optionalAttrs cfg.mcp.enable {
+      # Hybrid sba-search, and tasks through sba-mcp (mcp.nix).
+      SB_OLLAMA_SOCKET = cfg.mcp.ollamaSocket;
+      SB_MCP_SOCKET = cfg.mcp.hermesSocket;
     };
   };
 in
@@ -74,7 +43,7 @@ in
     type = lib.types.package;
     readOnly = true;
     default = tools;
-    description = "The second-brain-tools package.";
+    description = "The sba-tools package.";
   };
 
   config = lib.mkIf cfg.enable {
@@ -95,11 +64,11 @@ in
 
       environment = {
         # Hermes' own file tools may only write its state; the vault changes
-        # only through vault-write.
+        # only through sba-write.
         HERMES_WRITE_SAFE_ROOT = hcfg.stateDir;
       };
       # TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, TELEGRAM_HOME_CHANNEL.
-      environmentFiles = [ config.sops.secrets."second-brain/telegram_env".path ];
+      environmentFiles = [ config.sops.secrets."sba/telegram_env".path ];
 
       settings = {
         # config.yaml is Nix-managed, so `hermes model` cannot persist a choice.
@@ -108,11 +77,54 @@ in
           default = "gpt-6-luna";
         };
 
+        web.search_backend = "openai-native";
+
+        # Remote MCP servers for deal lookups, no account needed. Lookup tools
+        # only (an allowlist): neither marks its tools read-only, and PriceWin
+        # also offers booking, cancellation and usage tracking, which Hermes
+        # never needs. Ongoing watches live in changedetection.io.
+        mcp_servers = {
+          brickfact = {
+            url = "https://mcp.brickfact.com/mcp";
+            tools.include = [
+              "search_sets"
+              "get_set_details"
+              "get_set_offers"
+              "compare_sets"
+              "get_price_history"
+              "get_retail_price_history"
+              "list_themes"
+              "assess_deal"
+              "find_alternatives"
+              "get_app_handoff"
+            ];
+          };
+          pricewin = {
+            url = "https://mcp.price.win/mcp";
+            tools.include = [
+              "get_flight_fare_calendar"
+              "get_flight_price_insight"
+              "search_flights_live"
+              "poll_flight_results"
+              "search_hotels_live"
+              "poll_search_results"
+              "get_hotel_detail"
+              "get_ota_hotel_detail"
+              "get_hotel_info"
+              "compare_hotel_link"
+              "get_cancellation_policy"
+            ];
+          };
+        };
+
         unauthorized_dm_behavior = "ignore";
 
         approvals = {
           mode = "manual";
           timeout = 300;
+          # /new, /clear, /reset and /undo run without a confirm prompt: "Always approve"
+          # can't be saved into this Nix-managed config.yaml, so it asked every time.
+          destructive_slash_confirm = false;
           cron_mode = "deny";
           single_query_mode = "deny";
           unattended_mode = "deny";
@@ -123,7 +135,7 @@ in
             "hermes gateway*"
             "sudo *"
             "systemctl *"
-            # History is the undo mechanism; only vault-commit/vault-undo touch it.
+            # History is the undo mechanism; only sba-commit/sba-undo touch it.
             "git *"
             "*vault.git*"
           ];
@@ -161,16 +173,44 @@ in
         # of the sandboxed gateway.
         cron.require_restart_safe_scope = false;
 
+        # Voice notes go through the same local service as videos (Parakeet,
+        # Whisper on the P2000 for other languages). No {language}: Hermes
+        # defaults it to "en", which would force Parakeet.
+        # If sba-transcribe fails (service down), Hermes falls back to its own
+        # CPU Whisper (stt.local); final refusals (unusable, too long) exit 0
+        # with a note, so they don't fall back.
         stt = {
-          provider = "local";
+          provider = "local-asr";
+          providers.local-asr = {
+            type = "command";
+            command = "${tools}/bin/sba-transcribe {input_path} --out {output_path}";
+            format = "txt";
+            # Hermes' command timeout only resets on output, and sba-transcribe
+            # prints nothing until done: 3300 s sits just above the client's
+            # SB_STT_TIMEOUT (3120 s), so the client's error wins.
+            timeout = 3300;
+          };
           local.model = "small";
         };
+
+        # Hermes' self-edits to skills become proposals for review
+        # (sba-proposals) instead of changes. fail_closed: a broken hook blocks.
+        hooks.pre_tool_call = [
+          {
+            matcher = "skill_manage";
+            command = "${tools}/bin/sba-propose-hook";
+            timeout = 10;
+            fail_closed = true;
+          }
+        ];
+        # The command is ours (Nix), not the agent's: no first-use prompt.
+        hooks_auto_accept = true;
 
         auxiliary.title_generation.model_upgrade_enabled = false;
       };
     };
 
-    sops.secrets."second-brain/telegram_env" = {
+    sops.secrets."sba/telegram_env" = {
       mode = "0400";
       restartUnits = [ "hermes-agent.service" ];
     };
@@ -184,7 +224,7 @@ in
 
     systemd.tmpfiles.rules = [
       "d ${stateDir} 0750 ${hcfg.user} ${hcfg.group} - -"
-      # The capture skill writes a fresh text file here per vault-write and
+      # The capture skill writes a fresh text file here per sba-write and
       # never reuses one; without pruning they pile up (and get backed up).
       # The age field makes systemd-tmpfiles-clean delete files older than 7d.
       "d ${notesDir} 0750 ${hcfg.user} ${hcfg.group} 7d"
@@ -193,7 +233,7 @@ in
     # Git history + the _meta seed, before the gateway starts. It runs git
     # on a git dir the agent can write (config, attributes), so it gets the
     # agent's sandbox plus no network and a read-only system.
-    systemd.services.second-brain-init = {
+    systemd.services.sba-init = {
       description = "Create the vault's git history";
       wantedBy = [ "multi-user.target" ];
       before = [ "hermes-agent.service" ];
@@ -202,7 +242,7 @@ in
         Type = "oneshot";
         RemainAfterExit = true;
         User = hcfg.user;
-        ExecStart = "${tools}/bin/vault-init";
+        ExecStart = "${tools}/bin/sba-init";
         PrivateNetwork = true;
         RestrictAddressFamilies = [ "AF_UNIX" ];
         ProtectSystem = "strict";
@@ -215,7 +255,71 @@ in
       };
     };
 
+    # The weekly proposals reminder: the script under $HERMES_HOME/scripts
+    # (where `--script` must point) and the job, created once. The gateway
+    # runs it; `--no-agent` delivers the script's stdout verbatim (empty:
+    # nothing sent).
+    systemd.services.sba-cron = {
+      description = "Second Brain Assistant: Hermes cron jobs";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "hermes-agent.service" ];
+      requires = [ "hermes-agent.service" ];
+      environment.HERMES_HOME = hermesHome;
+      path = [ hcfg.package ];
+      script = ''
+        install -D -m 0755 ${pkgs.writeShellScript "proposals-reminder.sh" ''
+          exec ${tools}/bin/sba-proposals reminder
+        ''} "$HERMES_HOME/scripts/proposals-reminder.sh"
+        # Listed first (set -e stops here on error) so a failed list never
+        # creates a duplicate job.
+        jobs=$(hermes cron list --all)
+        # Before the sba rename (2026-12-16) the reminder was "sb-proposals".
+        if grep -q 'sb-proposals' <<<"$jobs"; then
+          hermes cron remove sb-proposals
+        fi
+        if ! grep -q 'sba-proposals' <<<"$jobs"; then
+          hermes cron create '0 9 * * 6' --name sba-proposals --no-agent \
+            --script proposals-reminder.sh --deliver telegram
+        fi
+      ''
+      + lib.optionalString cfg.mcp.enable ''
+        # Phase 2. The sweep runs only when the queue's ids change: the
+        # monitor script's output is stable, so an unchanged queue skips the
+        # agent. Both report only failures to Telegram.
+        install -D -m 0755 ${pkgs.writeShellScript "inbox-queue.sh" ''
+          exec ${tools}/bin/sba-inbox list --kinds link,dump --ids-only
+        ''} "$HERMES_HOME/scripts/inbox-queue.sh"
+        if ! grep -q 'sba-sweep' <<<"$jobs"; then
+          hermes cron create '*/15 * * * *' 'Run the sweep skill.' --name sba-sweep \
+            --skill sweep --skill capture --monitor-script inbox-queue.sh \
+            --deliver local --failure-deliver telegram
+        fi
+        if ! grep -q 'sba-librarian' <<<"$jobs"; then
+          hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
+            --skill librarian --skill capture --deliver local --failure-deliver telegram
+        fi
+      '';
+      serviceConfig = sandbox // {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = hcfg.user;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ hcfg.stateDir ];
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+        # Only writes Hermes' cron files; no network needed.
+        PrivateNetwork = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+      };
+    };
+
     systemd.services.hermes-agent.serviceConfig = sandbox // {
+      # sba-mcp runs as the same user: its credentials (the Nextcloud app
+      # password) are 0500 and its own, but hide them from the agent anyway.
+      InaccessiblePaths = sandbox.InaccessiblePaths ++ [
+        "-/run/credentials/sba-mcp.service"
+        "-/var/lib/sba-office"
+      ];
       ReadOnlyPaths = [
         "${hermesHome}/config.yaml"
         "${hermesHome}/.env"
@@ -266,15 +370,12 @@ in
     };
 
     # OAuth tokens, Telegram state, sessions DB, vault history, raw texts.
-    # The Whisper models and Hermes' own caches download again on demand.
+    # Hermes' own caches download again on demand.
     services.restic.backups =
       let
         stateBackup = {
           paths = [ hcfg.stateDir ];
-          exclude = [
-            "${stateDir}/whisper-models"
-            "${hcfg.stateDir}/.cache"
-          ];
+          exclude = [ "${hcfg.stateDir}/.cache" ];
         };
       in
       lib.mkIf config.modules.backup.enable {

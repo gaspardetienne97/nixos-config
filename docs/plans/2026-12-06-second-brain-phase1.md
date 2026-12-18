@@ -2453,6 +2453,9 @@ The next `vault-commit` records the deletion as "Edits from devices".
 ### Task 13: Acceptance checklist (Phase 1 is done when all pass)
 
 Run from Telegram on the phone; record results in the PR / commit message.
+Send `/new` first after any deploy that changed a skill: a Hermes session
+keeps the system prompt (auto-loaded skills included) it started with, so an
+old session follows the old skill. This bit the first `refresh` on 2026-12-09.
 
 | # | Send | Expect |
 |---|---|---|
@@ -2461,7 +2464,7 @@ Run from Telegram on the phone; record results in the PR / commit message.
 | 3 | A video without captions (≤ 15 min) | Transcribed by Whisper (slow on CPU; may take minutes) |
 | 4 | A PDF file | Source note from the PDF text |
 | 5 | A voice note with a thought | Line under `## Quick Captures` in today's daily note |
-| 5b | Before opening Obsidian on the phone today, send a thought; then open Obsidian (the daily-notes plugin creates today's note locally) and let Remotely Save sync | The thought is in today's note on the phone after sync; if Remotely Save kept the phone's empty copy, the next thought self-heals it (reply shows `healed`) |
+| 5b | Before opening Obsidian on the phone today, send a thought; then open Obsidian (the daily-notes plugin creates today's note locally) and let Nextcloud Sync sync | The thought is in today's note on the phone after sync (the plugin's three-way merge keeps both sides); if the phone's empty copy won anyway, the next thought self-heals it (reply shows `healed`) |
 | 6 | `undo <hash>` from test 1 | Source note and the `## Learned` bullet disappear on the phone within ~1 min |
 | 7 | Conflict: open a related note on the phone, start typing; send a link that relates to it | Agent hits exit 4, re-reads, still appends; your typing is kept |
 | 8 | Ask "what have I saved about backups?" | Answer cites [[Sources/…]] |
@@ -2476,6 +2479,14 @@ own session, so a Hermes tool timeout does not kill it).
 
 If test 3 fails with exit 3 (bot check on audio download), add
 `python3Packages.bgutil-ytdlp-pot-provider` per the design doc and repeat.
+
+**Re-run 2026-12-15/16, after local transcription** (docs/plans/2026-12-15-local-transcription-gpu.md,
+"As run"): test 3 passes (the Creole video, garbled before, now transcribed by Whisper turbo on the
+P2000; Whisper no longer downloads into `whisper-models`, the service uses Nix-pinned models); test 5
+passes (voice note through `sb-transcribe`, Parakeet); test 6 passes (`undo 9af6c74`, refused on
+12-14, now succeeds). Tests 5b and 9 were skipped on 12-16:
+5b needs the phone (the sync-loss self-heal is covered by `test_daily.py`), and 9 needs a second Telegram
+account (the bot only answers the allowlisted owner id).
 
 ---
 

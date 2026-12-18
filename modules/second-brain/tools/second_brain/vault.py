@@ -3,7 +3,7 @@
 Paths are vault-relative POSIX strings. Every mutation holds the vault lock
 (history.locked) from its compare-and-swap check to its journal entry. Every
 successful write is recorded in the pending-paths journal as a JSON line
-{"path": ..., "post": <git blob of the exact bytes written>}; vault-commit
+{"path": ..., "post": <git blob of the exact bytes written>}; sba-commit
 turns the journal into one agent commit.
 """
 
@@ -60,6 +60,10 @@ META_SEED = {
     "_meta/log.md": (
         "---\nmaintained_by: agent\n---\n# Log\n\n"
         "Newest last: `- YYYY-MM-DD HH:MM <action> <what>`.\n"
+    ),
+    "_meta/inbox.md": (
+        "---\nmaintained_by: agent\naccess: personal\n---\n# Inbox\n\n"
+        "Agents add one line per item; the librarian files them nightly.\n"
     ),
 }
 
@@ -128,7 +132,7 @@ def read(cfg: Config, rel: str) -> dict[str, Any]:
     }
 
 
-def _check_writable(rel: str) -> None:
+def check_writable(rel: str) -> None:
     if not is_writable(rel):
         raise ToolError(f"the agent may not write {rel}; writable: {', '.join(WRITABLE)}", code=INVALID)
 
@@ -146,9 +150,11 @@ def _check_hash(cfg: Config, rel: str, expected: str) -> str | None:
 
 @_locked
 def write(
-    cfg: Config, rel: str, text: str, exclusive: bool = False, expected: str | None = None
+    cfg: Config, rel: str, text: str | bytes, exclusive: bool = False, expected: str | None = None
 ) -> dict[str, Any]:
     """Atomic write (temp file + rename in the same directory), then journal.
+
+    `text` is a note (written as UTF-8) or the bytes of an attachment.
 
     With `exclusive`, the temp file is published with link(2), which fails if
     the path exists, so a note that appeared since the caller checked is never
@@ -161,14 +167,15 @@ def write(
     publishing: the snapshot and blob steps run several git processes, and a
     device may write the note meanwhile.
     """
+    data = text if isinstance(text, bytes) else text.encode("utf-8")
     history.snapshot_path(cfg, rel)
-    post = history.store_blob(cfg, text)
+    post = history.store_blob(cfg, data)
     path = cfg.vault_dir / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".sb-tmp-", suffix=".md", dir=path.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".sb-tmp-", suffix=path.suffix, dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
         os.chmod(tmp, 0o660)
         if expected is not None:
             _check_hash(cfg, rel, expected)
@@ -185,13 +192,13 @@ def write(
         Path(tmp).unlink(missing_ok=True)  # gone after replace; the extra name after link
     with cfg.pending_file.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"path": rel, "post": post}) + "\n")  # ASCII: one line per entry
-    return {"path": rel, "hash": digest(text)}
+    return {"path": rel, "hash": hashlib.sha256(data).hexdigest()[:16]}  # = digest(text) for notes
 
 
 @_locked
 def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     if current(cfg, rel) is not None:
         raise ToolError(f"{rel} already exists; read it and append instead", code=CONFLICT)
     return write(cfg, rel, text, exclusive=True, expected=ABSENT)
@@ -221,7 +228,7 @@ def insert_under_heading(text: str, heading: str, line: str) -> str:
 @_locked
 def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[str, Any]:
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     text = _check_hash(cfg, rel, expected)
     if text is None:
         raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
@@ -237,7 +244,7 @@ def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[st
 @_locked
 def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     old = _check_hash(cfg, rel, expected)
     if old is None:
         raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
@@ -257,7 +264,7 @@ def add_line(cfg: Config, rel: str, line: str) -> dict[str, Any]:
     on the fresh text, ATTEMPTS times in all. Line endings (LF/CRLF) are kept.
     """
     rel = normalize(rel)
-    _check_writable(rel)
+    check_writable(rel)
     body = " ".join(line.split())  # one line: no injected headings or frontmatter
     if not body:
         raise ToolError("empty line", code=INVALID)

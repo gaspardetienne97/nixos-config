@@ -51,8 +51,23 @@ class Config:
     vault_dir: Path
     state_dir: Path
     document_dir: Path  # Hermes' Telegram document cache: the only local files we read
-    whisper_model: str
-    whisper_max_seconds: int
+    whisper_max_seconds: int  # transcription cap, whatever the engine
+    stt_socket: Path
+    stt_timeout: int  # seconds the client waits for a reply
+    # Phase 2. Defaults last, so existing callers and fixtures still build it.
+    writer: str = "hermes"  # journal name: each writing process commits only its own writes
+    private_folders: tuple[str, ...] = ()  # never visible to work clients
+    caldav_url: str = ""
+    caldav_user: str = ""
+    caldav_password_file: Path | None = None
+    task_list: str = "agent-inbox"
+    ollama_socket: Path | None = None
+    embed_model: str = "nomic-embed-text"
+    mcp_socket: Path | None = None
+    calendar_id: str = ""
+    calendar_timezone: str = "UTC"
+    office_credentials: tuple[tuple[str, Path], ...] = ()
+    office_state: Path | None = None
 
     @property
     def git_dir(self) -> Path:
@@ -64,27 +79,74 @@ class Config:
 
     @property
     def pending_file(self) -> Path:
-        return self.state_dir / "pending-paths"
+        # Hermes keeps the old name, so an in-flight journal survives the upgrade.
+        name = "pending-paths" if self.writer == "hermes" else f"pending-paths-{self.writer}"
+        return self.state_dir / name
 
     @property
     def scan_request(self) -> Path:
         return self.state_dir / "nextcloud-scan-request"
 
 
+def _int_env(name: str, default: str) -> int:
+    raw = os.environ.get(name, default)
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:  # a 0 s cap or timeout would refuse everything or never wait
+        raise ToolError(f"{name} must be a positive integer, got {raw!r}")
+    return value
+
+
 def config() -> Config:
     env = os.environ.get
-    max_seconds = env("SB_WHISPER_MAX_SECONDS", "7200")
-    try:
-        whisper_max_seconds = int(max_seconds)
-    except ValueError:
-        raise ToolError(f"SB_WHISPER_MAX_SECONDS must be an integer, got {max_seconds!r}") from None
     return Config(
         vault_dir=Path(env("SB_VAULT_DIR", "/vault/datastorage/obsidian")),
         state_dir=Path(env("SB_STATE_DIR", "/var/lib/hermes/second-brain")),
         document_dir=Path(env("SB_DOCUMENT_DIR", "/var/lib/hermes/.hermes/cache/documents")),
-        whisper_model=env("SB_WHISPER_MODEL", "small"),
-        whisper_max_seconds=whisper_max_seconds,
+        whisper_max_seconds=_int_env("SB_WHISPER_MAX_SECONDS", "7200"),
+        stt_socket=Path(env("SB_STT_SOCKET", "/run/second-brain/stt.sock")),
+        stt_timeout=_int_env("SB_STT_TIMEOUT", "3600"),
+        writer=_writer(env("SB_WRITER", "hermes")),
+        private_folders=_folders(env("SB_PRIVATE_FOLDERS", "[]")),
+        caldav_url=env("SB_CALDAV_URL", ""),
+        caldav_user=env("SB_CALDAV_USER", ""),
+        caldav_password_file=_path_env("SB_CALDAV_PASSWORD_FILE"),
+        task_list=env("SB_TASK_LIST", "agent-inbox"),
+        ollama_socket=_path_env("SB_OLLAMA_SOCKET"),
+        embed_model=env("SB_EMBED_MODEL", "nomic-embed-text"),
+        mcp_socket=_path_env("SB_MCP_SOCKET"),
+        calendar_id=env("SB_CALENDAR_ID", ""),
+        calendar_timezone=env("SB_CALENDAR_TIMEZONE", "UTC"),
+        office_credentials=tuple(
+            (name, path) for name in env("SB_OFFICE_ACCOUNTS", "google outlook yahoo").split()
+            if (path := _path_env(f"SB_OFFICE_{name.upper().replace('-', '_')}_FILE")) is not None
+        ),
+        office_state=_path_env("SB_OFFICE_STATE"),
     )
+
+
+def _writer(name: str) -> str:
+    # It names a file in state_dir: no separators, no dots.
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise ToolError(f"SB_WRITER must match [a-z0-9-]+, got {name!r}")
+    return name
+
+
+def _folders(raw: str) -> tuple[str, ...]:
+    try:
+        folders = json.loads(raw)
+    except ValueError:
+        folders = None
+    if not isinstance(folders, list) or not all(isinstance(f, str) and f for f in folders):
+        raise ToolError(f"SB_PRIVATE_FOLDERS must be a JSON list of folder names, got {raw!r}")
+    return tuple(folders)
+
+
+def _path_env(name: str) -> Path | None:
+    raw = os.environ.get(name)
+    return Path(raw) if raw else None
 
 
 @dataclass(frozen=True)
@@ -204,7 +266,7 @@ def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
     raise ToolError(f"too many redirects (more than {MAX_REDIRECTS})")
 
 
-def fetch(url: str) -> Fetched:
+def fetch(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES) -> Fetched:
     """GET with a browser-ish UA, redirects followed, public addresses only, and a size cap."""
     try:
         with _request("GET", url, stream=True) as resp:
@@ -212,8 +274,8 @@ def fetch(url: str) -> Fetched:
             chunks, size = [], 0
             for chunk in resp.iter_content(64 * 1024):
                 size += len(chunk)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise ToolError(f"download larger than {MAX_DOWNLOAD_BYTES // 2**20} MiB")
+                if size > max_bytes:
+                    raise ToolError(f"download larger than {max_bytes / 2**20:g} MiB")
                 chunks.append(chunk)
             ctype = resp.headers.get("Content-Type", "")
             return Fetched(

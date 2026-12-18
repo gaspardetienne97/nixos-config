@@ -133,7 +133,7 @@ def test_search_ranks_filename_matches_and_skips_hidden(cfg):
 
 
 def test_seed_meta_creates_agent_maintained_index_and_log(cfg):
-    assert vault.seed_meta(cfg) == ["_meta/index.md", "_meta/log.md"]
+    assert vault.seed_meta(cfg) == ["_meta/index.md", "_meta/log.md", "_meta/inbox.md"]
     assert vault.read(cfg, "_meta/index.md")["maintained_by"] == "agent"
     assert vault.seed_meta(cfg) == []
 
@@ -175,7 +175,7 @@ def test_exclusive_write_creates_and_cleans_up(cfg):
 
 def test_seed_meta_keeps_existing_files(cfg):
     put(cfg, "_meta/index.md", "mine\n")
-    assert vault.seed_meta(cfg) == ["_meta/log.md"]
+    assert vault.seed_meta(cfg) == ["_meta/log.md", "_meta/inbox.md"]
     assert (cfg.vault_dir / "_meta/index.md").read_text() == "mine\n"
 
 

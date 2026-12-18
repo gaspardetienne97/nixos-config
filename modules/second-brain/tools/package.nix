@@ -1,4 +1,4 @@
-# second-brain-tools: the only way the agent writes the vault. Offline tests
+# sba-tools: the only way the agent writes the vault. Offline tests
 # run in checkPhase, so a failing test cannot deploy.
 {
   lib,
@@ -10,9 +10,12 @@
   # SB_* defaults baked into the wrappers: Hermes strips most of the
   # environment from terminal children, so the wrapper delivers them.
   settings ? { },
+  # The transcription engines (faster-whisper, onnx-asr) for sba-stt-serve;
+  # only the server's build (stt.nix) sets it.
+  withStt ? false,
 }:
 python3Packages.buildPythonApplication {
-  pname = "second-brain-tools";
+  pname = "sba-tools";
   version = "0.1.0";
   pyproject = true;
   src = lib.fileset.toSource {
@@ -25,17 +28,35 @@ python3Packages.buildPythonApplication {
   };
 
   build-system = [ python3Packages.setuptools ];
-  dependencies = with python3Packages; [
-    requests
-    trafilatura
-    readability-lxml
-    lxml-html-clean
-    pymupdf
-    faster-whisper
-    pyyaml
-    youtube-transcript-api
+  dependencies =
+    with python3Packages;
+    [
+      requests
+      trafilatura
+      readability-lxml
+      lxml-html-clean
+      pymupdf
+      pyyaml
+      youtube-transcript-api
+      numpy # search index vectors
+      caldav # Nextcloud tasks
+      icalendar
+      mcp # sba-mcp
+      uvicorn
+      pyjwt
+      cryptography # RS256 tokens
+    ]
+    ++ lib.optionals withStt [
+      faster-whisper
+      onnx-asr
+    ];
+  pythonImportsCheck = [
+    "second_brain.cli"
+  ]
+  ++ lib.optionals withStt [
+    "faster_whisper"
+    "onnx_asr"
   ];
-  pythonImportsCheck = [ "second_brain.cli" ];
   nativeCheckInputs = [
     python3Packages.pytestCheckHook
     git
@@ -62,5 +83,5 @@ python3Packages.buildPythonApplication {
     ]) settings
   );
 
-  meta.description = "Vault tools for the second-brain agent";
+  meta.description = "Vault tools for the Second Brain Assistant";
 }

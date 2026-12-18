@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urljoin
 
 import lxml.html
 import trafilatura
@@ -22,6 +23,14 @@ def _readability(page: str) -> tuple[str, str]:
     body = lxml.html.fromstring(doc.summary(html_partial=True)).text_content()
     lines = (" ".join(line.split()) for line in body.splitlines())
     return doc.short_title(), "\n\n".join(line for line in lines if line)
+
+
+def _image_url(image: str | None, page_url: str) -> str | None:
+    """The page's lead image (og:image) as an absolute http(s) URL, or None."""
+    if not image or not image.strip():
+        return None
+    url = urljoin(page_url, image.strip())
+    return url if url.lower().startswith(("http://", "https://")) else None
 
 
 def _decode(body: bytes, encoding: str | None) -> str:
@@ -73,6 +82,7 @@ def extract_html(
             "author": meta.author if meta else None,
             "published": meta.date if meta else None,
             "site": meta.sitename if meta else None,
+            "image": _image_url(meta.image if meta else None, final_url),
             "extractor": extractor,
             "chars": len(text),
         },

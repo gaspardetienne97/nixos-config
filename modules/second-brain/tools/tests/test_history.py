@@ -433,6 +433,54 @@ def test_undo_conflict_is_reported_and_aborted(cfg):
     assert not (cfg.git_dir / "REVERT_HEAD").exists()
 
 
+def _capture(cfg, name):
+    vault.create(cfg, f"Sources/{name}.md", f"{name}\n")
+    vault.add_line(cfg, "_meta/index.md", f"- [[Sources/{name}]] — summary")
+    vault.add_line(cfg, "_meta/log.md", f"- 2026-12-14 18:00 capture {name}")
+    return history.commit(cfg, f"Capture: {name}")["commit"]
+
+
+def test_undo_of_an_older_capture_drops_only_its_meta_lines(cfg):
+    # Every capture appends to _meta/index.md and _meta/log.md, so a later
+    # capture's lines sit right after an earlier one's: a plain revert conflicts.
+    history.init(cfg)
+    vault.seed_meta(cfg)
+    history.commit(cfg, "Seed", mark=history.SEED)
+    first = _capture(cfg, "First")
+    _capture(cfg, "Second")
+    out = history.undo(cfg, first)
+    assert out["already_undone"] is False
+    assert not (cfg.vault_dir / "Sources/First.md").exists()
+    assert (cfg.vault_dir / "Sources/Second.md").exists()
+    for rel in ("_meta/index.md", "_meta/log.md"):
+        text = (cfg.vault_dir / rel).read_text()
+        assert "First" not in text and "Second" in text
+        assert "<<<<<<<" not in text
+    assert not (cfg.git_dir / "REVERT_HEAD").exists()
+
+
+def test_undo_conflict_outside_meta_is_still_refused(cfg):
+    # The meta fix must not paper over a real conflict in a note.
+    note = cfg.vault_dir / "30-Resources/AI.md"
+    note.parent.mkdir()
+    note.write_text("# AI\n")
+    history.init(cfg)
+    vault.seed_meta(cfg)
+    history.commit(cfg, "Seed", mark=history.SEED)
+    h = vault.read(cfg, "30-Resources/AI.md")["hash"]
+    vault.append_learned(cfg, "30-Resources/AI.md", "agent line", h)
+    vault.add_line(cfg, "_meta/log.md", "- 2026-12-14 18:00 capture A")
+    sha = history.commit(cfg, "Capture: A")["commit"]
+    _capture(cfg, "Later")
+    note.write_text("# AI\n\n## Learned\n- agent line, edited on the phone\n")
+    with pytest.raises(ToolError) as e:
+        history.undo(cfg, sha)
+    assert e.value.code == CONFLICT
+    assert "capture A" in (cfg.vault_dir / "_meta/log.md").read_text()  # aborted as a whole
+    assert "<<<<<<<" not in (cfg.vault_dir / "_meta/log.md").read_text()
+    assert not (cfg.git_dir / "REVERT_HEAD").exists()
+
+
 def test_undo_first_commits_pending_agent_writes_as_the_agent(cfg):
     (cfg.vault_dir / "Mine.md").write_text("v1\n")
     history.init(cfg)
@@ -595,7 +643,7 @@ def test_undo_refuses_the_meta_seed(cfg):
         history.undo(cfg, sha)
     assert e.value.code == INVALID and str(e.value) == "the _meta seed cannot be undone"
     assert log(cfg) == before
-    assert sorted(p.name for p in (cfg.vault_dir / "_meta").iterdir()) == ["index.md", "log.md"]
+    assert sorted(p.name for p in (cfg.vault_dir / "_meta").iterdir()) == ["inbox.md", "index.md", "log.md"]
 
 
 # unreadable files
@@ -621,3 +669,127 @@ def test_syncthing_ignore_file_is_not_versioned(cfg):
     (cfg.vault_dir / "Welcome.md").write_text("hi\n")
     history.init(cfg)
     assert tracked(cfg) == ["Welcome.md"]
+
+
+# --- per-writer journals (Phase 2: Hermes and sba-mcp share one history) ---
+
+import dataclasses
+
+
+def mcp_cfg(cfg):
+    return dataclasses.replace(cfg, writer="mcp")
+
+
+def test_writers_keep_separate_journals(cfg):
+    vault.create(cfg, "Sources/a.md", "hermes note\n")  # Hermes, not committed yet
+    m = mcp_cfg(cfg)
+    vault.create(m, "_meta/x.md", "---\nmaintained_by: agent\n---\nmcp\n")
+    done = history.commit(m, "MCP: x", client="sba (claude-app)")
+    assert done["files"] == ["_meta/x.md"]  # Hermes's write stays out
+    assert done["device_commit"] is None  # and is not taken for a device edit
+    assert done["device_commit_after"] is None
+    later = history.commit(cfg, "Capture: a")
+    assert later["files"] == ["Sources/a.md"]
+    assert later["device_commit"] is None
+
+
+def test_another_writers_leftover_journal_is_not_a_device_edit(cfg):
+    m = mcp_cfg(cfg)
+    vault.create(m, "_meta/x.md", "---\nmaintained_by: agent\n---\nmcp\n")
+    # An MCP commit that failed half-way leaves its journal as .inflight.
+    os.replace(m.pending_file, m.pending_file.with_suffix(".inflight"))
+    vault.create(cfg, "Sources/a.md", "hermes note\n")
+    done = history.commit(cfg, "Capture: a")
+    assert done["files"] == ["Sources/a.md"]
+    assert done["device_commit"] is None and done["device_commit_after"] is None
+    assert history.commit(m, "MCP: x")["files"] == ["_meta/x.md"]
+
+
+def test_snapshot_leaves_another_writers_pending_write_alone(cfg):
+    vault.create(cfg, "_meta/shared.md", "---\nmaintained_by: agent\n---\nhermes\n")
+    m = mcp_cfg(cfg)
+    assert history.snapshot_path(m, "_meta/shared.md") is None  # Hermes's, not a device's
+    assert history.commit(cfg, "Capture: shared")["files"] == ["_meta/shared.md"]
+
+
+def test_client_trailer_is_recorded(cfg):
+    m = mcp_cfg(cfg)
+    vault.create(m, "_meta/y.md", "---\nmaintained_by: agent\n---\ny\n")
+    rev = history.commit(m, "MCP: y", client="sba-work\n(al)")["commit"]
+    assert history.commit_client(cfg, rev) == "sba-work (al)"
+    vault.create(cfg, "Sources/b.md", "b\n")
+    assert history.commit_client(cfg, history.commit(cfg, "Capture: b")["commit"]) is None
+
+
+def test_writer_name_is_checked(monkeypatch):
+    from second_brain import common
+
+    monkeypatch.setenv("SB_WRITER", "../x")
+    with pytest.raises(ToolError):
+        common.config()
+    monkeypatch.setenv("SB_WRITER", "mcp")
+    monkeypatch.setenv("SB_PRIVATE_FOLDERS", '["Journal/", "Health/"]')
+    c = common.config()
+    assert c.writer == "mcp" and c.pending_file.name == "pending-paths-mcp"
+    assert c.private_folders == ("Journal/", "Health/")
+
+
+def test_a_write_another_writer_built_on_and_committed_is_not_committed_back(cfg):
+    vault.create(cfg, "_meta/n.md", "---\nmaintained_by: agent\n---\n# n\n")
+    history.commit(cfg, "Seed n")
+    vault.add_line(cfg, "_meta/n.md", "hermes")  # Hermes: written, commit later
+    m = mcp_cfg(cfg)
+    vault.add_line(m, "_meta/n.md", "mcp")  # MCP builds on it and commits at once
+    assert history.commit(m, "MCP: n")["files"] == ["_meta/n.md"]
+    later = history.commit(cfg, "Capture: n")
+    assert later["commit"] is None and later["device_commit_after"] is None
+    head = history.git(cfg, "show", "HEAD:_meta/n.md").stdout
+    assert head == vault.current(cfg, "_meta/n.md") and head.endswith("hermes\nmcp\n")
+
+
+def test_a_device_edit_after_the_agent_write_is_still_its_own_commit(cfg):
+    vault.create(cfg, "_meta/d.md", "---\nmaintained_by: agent\n---\n# d\n")
+    history.commit(cfg, "Seed d")
+    vault.add_line(cfg, "_meta/d.md", "agent")
+    (cfg.vault_dir / "_meta/d.md").write_text("---\nmaintained_by: agent\n---\n# d\nagent\nphone\n")
+    done = history.commit(cfg, "Capture: d")
+    assert done["files"] == ["_meta/d.md"] and done["device_commit_after"]
+
+
+def test_the_lock_holds_across_threads(cfg):
+    import threading
+
+    order = []
+    inside = threading.Event()
+
+    def other():
+        inside.wait()
+        with history.locked(cfg):
+            order.append("other")
+
+    t = threading.Thread(target=other)
+    t.start()
+    with history.locked(cfg):
+        inside.set()
+        t.join(0.5)  # the other thread must wait for us, not walk in
+        order.append("main")
+    t.join(5)
+    assert order == ["main", "other"]
+
+
+def test_undo_of_an_older_inbox_or_list_line(cfg):
+    from second_brain import inbox, lists
+
+    vault.seed_meta(cfg)
+    history.commit(cfg, "Seed")
+    inbox.add(cfg, kind="fact", text="first", scope="personal", client="c")
+    lists.add(cfg, "Books", "Dune", client="c")
+    first = history.commit(cfg, "Inbox and list: first")["commit"]
+    inbox.add(cfg, kind="fact", text="second", scope="personal", client="c")
+    lists.add(cfg, "Books", "Piranesi", client="c")
+    history.commit(cfg, "Inbox and list: second")
+    history.undo(cfg, first)
+    assert [i["text"] for i in inbox.pending(cfg)] == ["second"]
+    books = vault.current(cfg, "30-Resources/Lists/Books.md")
+    assert vault.frontmatter(books)["type"] == "list" and "# Books" in books
+    assert "Piranesi" in books and "Dune" not in books

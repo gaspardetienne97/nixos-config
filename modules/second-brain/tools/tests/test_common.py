@@ -34,7 +34,16 @@ def test_config_rejects_a_non_integer_whisper_limit(monkeypatch):
     with pytest.raises(ToolError) as e:
         config()
     assert e.value.code == 1
-    assert str(e.value) == "SB_WHISPER_MAX_SECONDS must be an integer, got 'abc'"
+    assert str(e.value) == "SB_WHISPER_MAX_SECONDS must be a positive integer, got 'abc'"
+
+
+@pytest.mark.parametrize(("name", "raw"), [("SB_WHISPER_MAX_SECONDS", "0"), ("SB_STT_TIMEOUT", "-5")])
+def test_config_rejects_a_non_positive_integer(monkeypatch, name, raw):
+    # 0 s would refuse every audio; a 0 or negative socket timeout fails at once or never waits.
+    monkeypatch.setenv(name, raw)
+    with pytest.raises(ToolError) as e:
+        config()
+    assert str(e.value) == f"{name} must be a positive integer, got {raw!r}"
 
 
 def test_run_cli_reports_an_interrupt(capsys):
