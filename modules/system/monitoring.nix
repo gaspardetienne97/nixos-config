@@ -768,10 +768,11 @@ in {
           forward_to = [loki.write.default.receiver]
         }
 
-        // File logs source for Caddy
+        // Caddy's access log. A literal path: loki.source.file takes no globs
+        // ("*.log" failed with "stat ... no such file" and shipped nothing).
         loki.source.file "caddy" {
           targets = [
-            {__path__ = "/var/log/caddy/*.log", job = "caddy", host = "homelab"},
+            {__path__ = "/var/log/caddy/access.log", job = "caddy", host = "homelab"},
           ]
           forward_to = [loki.write.default.receiver]
         }

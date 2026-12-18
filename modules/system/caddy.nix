@@ -69,6 +69,14 @@
       # Per-service blocks are generated from the homelab.services registry
       # (modules/shared/homelab-services.nix); auth = "oidc"/"public" services
       # get no forward auth (e.g. Jellyfin/Immich/Grafana handle SSO natively).
+      # One fixed name: Alloy tails it into Loki.
+      virtualHosts.":8090".logFormat = ''
+        output file /var/log/caddy/access.log {
+          roll_size 50MiB
+          roll_keep 10
+          roll_keep_for 720h
+        }
+      '';
       virtualHosts.":8090".extraConfig =
         let
           domain = config.homelab.domain;
@@ -223,16 +231,9 @@
     # HTTP/3 QUIC uses UDP
     networking.firewall.allowedUDPPorts = [ 443 ];
 
-    # Configure log rotation
-    services.logrotate.settings.caddy = {
-      files = "/var/log/caddy/*.log";
-      frequency = "daily";
-      rotate = 7;
-      compress = true;
-      delaycompress = true;
-      missingok = true;
-      notifempty = true;
-      create = "640 caddy caddy";
-    };
+    # Caddy rolls its own access log (to access-<time>.log.gz). logrotate
+    # must not: it renamed the file under Caddy, which kept writing into
+    # access-:8090.log.1 while Alloy tailed the empty new file.
+    services.logrotate.settings.caddy.enable = lib.mkForce false;
   };
 }
