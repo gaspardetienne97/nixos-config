@@ -55,9 +55,55 @@ in
     sops.secrets = {
       # Break-glass admin (`admin`); the owner normally signs in through Authentik.
       "paperless/admin_password".owner = pcfg.user;
+      # The OIDC client secret, for both ends: Paperless (paperless.env) and
+      # Authentik (authentik-paperless.env; the blueprint pins !Env).
+      "paperless/oidc_secret" = { };
       # The Second Brain Assistant's API token (the `sba` user); also read by sba-mcp.
       "sba/paperless_token" = { };
     };
+
+    # allauth's provider list carries the client secret, so it goes in the
+    # environment file, not the (world-readable) store. Confidential client
+    # with PKCE as well.
+    sops.templates."paperless.env" = {
+      owner = pcfg.user;
+      content = ''
+        PAPERLESS_SOCIALACCOUNT_PROVIDERS=${
+          builtins.toJSON {
+            openid_connect = {
+              OAUTH_PKCE_ENABLED = true;
+              APPS = [
+                {
+                  provider_id = "authentik";
+                  name = "Authentik";
+                  client_id = "paperless";
+                  secret = config.sops.placeholder."paperless/oidc_secret";
+                  settings.server_url = "${issuer}.well-known/openid-configuration";
+                }
+              ];
+            };
+          }
+        }
+      '';
+    };
+
+    # Authentik's half, as a second EnvironmentFile on its units (like the
+    # personal website's): authentik_env is never decrypted and rewritten.
+    sops.templates."authentik-paperless.env" = {
+      content = ''
+        PAPERLESS_OIDC_SECRET=${config.sops.placeholder."paperless/oidc_secret"}
+      '';
+      mode = "0400";
+      restartUnits = [
+        "authentik.service"
+        "authentik-worker.service"
+      ];
+    };
+    # All three, as for authentik_env: the worker and migrate apply blueprints,
+    # the server reads provider config.
+    systemd.services.authentik.serviceConfig.EnvironmentFile = [ config.sops.templates."authentik-paperless.env".path ];
+    systemd.services.authentik-worker.serviceConfig.EnvironmentFile = [ config.sops.templates."authentik-paperless.env".path ];
+    systemd.services.authentik-migrate.serviceConfig.EnvironmentFile = [ config.sops.templates."authentik-paperless.env".path ];
 
     services.paperless = {
       enable = true;
@@ -66,6 +112,7 @@ in
       domain = host;
       consumptionDir = consumeDir;
       passwordFile = config.sops.secrets."paperless/admin_password".path;
+      environmentFile = config.sops.templates."paperless.env".path;
       database.createLocally = true;
       configureTika = true;
       # null = nixpkgs' all-languages Tesseract (in the binary cache); a
@@ -80,23 +127,6 @@ in
 
         # Authentik. Regular login stays possible for the break-glass admin.
         PAPERLESS_APPS = "allauth.socialaccount.providers.openid_connect";
-        # A public client with PKCE (like Grimmory): no secret to keep in step
-        # between Authentik and Paperless; the exact redirect URI and PKCE make
-        # an intercepted code useless.
-        PAPERLESS_SOCIALACCOUNT_PROVIDERS = builtins.toJSON {
-          openid_connect = {
-            OAUTH_PKCE_ENABLED = true;
-            APPS = [
-              {
-                provider_id = "authentik";
-                name = "Authentik";
-                client_id = "paperless";
-                secret = "";
-                settings.server_url = "${issuer}.well-known/openid-configuration";
-              }
-            ];
-          };
-        };
         PAPERLESS_SOCIAL_AUTO_SIGNUP = true;
         PAPERLESS_ACCOUNT_ALLOW_SIGNUPS = false;
         PAPERLESS_REDIRECT_LOGIN_TO_SSO = true;

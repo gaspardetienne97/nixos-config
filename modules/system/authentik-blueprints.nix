@@ -137,15 +137,16 @@ let
       ];
     };
   }
+  # client_secret is !Env PAPERLESS_OIDC_SECRET, from sops
+  # paperless/oidc_secret through paperless.nix's authentik-paperless.env.
   // lib.optionalAttrs (config.modules.paperless.enable or false) {
     paperless = {
       appName = "Paperless";
       # django-allauth's OpenID Connect callback; "authentik" is the
       # provider_id in PAPERLESS_SOCIALACCOUNT_PROVIDERS (paperless.nix).
       redirectUris = [ "${url services.paperless}/accounts/oidc/authentik/login/callback/" ];
-      # Public client using PKCE, like Grimmory (no secret to share).
       clientId = "paperless";
-      clientType = "public";
+      clientSecretEnv = "PAPERLESS_OIDC_SECRET";
       grantTypes = [
         "authorization_code"
         "refresh_token"
