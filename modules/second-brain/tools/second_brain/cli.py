@@ -568,3 +568,31 @@ def lint_main() -> None:
     from . import lint
 
     run_cli(lambda: lint.report(config()))
+
+
+def watch_main() -> None:
+    p = _Parser(prog="sba-watch", description="Watch web pages (prices, stock, text) in changedetection.io.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    add = sub.add_parser("add", help="watch a page; changes are sent on Telegram")
+    add.add_argument("url")
+    add.add_argument("--title", help="a short name, e.g. 'LEGO 10316 at Target'")
+    add.add_argument("--every", type=int, default=360, help="check every N minutes (15 to 10080, default 360)")
+    add.add_argument("--tag", help="a group, e.g. 'deals'")
+    sub.add_parser("list", help="the pages being watched")
+    rm = sub.add_parser("remove", help="stop watching a page")
+    rm.add_argument("uuid", help="the id from sba-watch list")
+    a = p.parse_args()
+
+    from . import mcp_local
+
+    def run() -> Any:
+        sock = config().mcp_socket
+        if a.cmd == "add":
+            args = {"url": a.url, "every_minutes": a.every}
+            args |= {k: v for k, v in (("title", a.title), ("tag", a.tag)) if v}
+            return mcp_local.call(sock, "watch_add", args)
+        if a.cmd == "list":
+            return {"watches": mcp_local.call(sock, "watch_list", {})}
+        return mcp_local.call(sock, "watch_remove", {"uuid": a.uuid})
+
+    run_cli(run)

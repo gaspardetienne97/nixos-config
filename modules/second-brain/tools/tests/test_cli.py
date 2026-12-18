@@ -43,7 +43,7 @@ def tracked(cfg):
 def test_every_console_script_resolves_to_a_cli_function():
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
-    assert len(scripts) == 21
+    assert len(scripts) == 22
     for name, target in scripts.items():
         module, func = target.split(":")
         assert module == "second_brain.cli", name

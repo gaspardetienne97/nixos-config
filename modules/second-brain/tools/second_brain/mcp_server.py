@@ -32,7 +32,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import api, mail, tasks
+from . import api, mail, tasks, watches
 from .common import Config, ToolError, config
 
 WRITES_PER_10_MIN = 60
@@ -193,6 +193,28 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
         """The latest morning brief and the About me notes. Call at the start of a session.
         agent: your own short name (e.g. claude-code), recorded with your writes."""
         return api.briefing(cfg, who(agent))
+
+    if local and cfg.watch_db_file:
+        watcher = watches.Watches(cfg.watch_url, cfg.watch_db_file, cfg.alert_token_file, cfg.alert_chat_file)
+
+        @app.tool()
+        @_errors
+        def watch_add(url: str, title: str | None = None, every_minutes: int = 360, tag: str | None = None) -> dict[str, Any]:
+            """Watch a web page (a price, stock, any text) in changedetection.io; changes are
+            sent to the owner on Telegram. every_minutes: 15 to 10080 (default 6 hours)."""
+            return watcher.add(url, title, every_minutes, tag)
+
+        @app.tool()
+        @_errors
+        def watch_list() -> list[dict[str, Any]]:
+            """The pages being watched, with their ids."""
+            return watcher.listing()
+
+        @app.tool()
+        @_errors
+        def watch_remove(uuid: str) -> dict[str, Any]:
+            """Stop watching a page (id from watch_list)."""
+            return watcher.remove(uuid)
 
     if local and (cfg.calendar_id or calendar_accounts):
 

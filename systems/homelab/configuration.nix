@@ -38,6 +38,7 @@
     ../../modules/system/minecraft.nix
     ../../modules/system/headscale.nix
     ../../modules/system/changedetection.nix
+    ../../modules/system/telegram-alerts.nix
     ../../modules/second-brain
     ./hardware-configuration.nix
   ];
@@ -53,6 +54,19 @@
       #firefly.enable = true;
       ollama.enable = true;
       changedetection.enable = true;
+      # Alerts (Alertmanager, fail2ban bans, these units failing) on Telegram,
+      # through the Second Brain Assistant's bot.
+      telegramAlerts = {
+        enable = true;
+        watchUnits = [
+          "restic-backups-homelab-local"
+          "restic-backups-homelab-remote"
+          "hermes-agent"
+          "sba-mcp"
+          "sba-index"
+          "changedetection-io"
+        ];
+      };
       nvidia.enable = true;
       authentik = {
         enable = true;

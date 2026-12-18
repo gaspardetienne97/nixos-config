@@ -20,6 +20,9 @@ let
   officeAccounts = lib.unique cfg.mcp.officeAccounts;
   officeSecret = account: "sba/office_${account}";
   officeState = "sba-office";
+  # Watches need changedetection.io (its API key lives in its datastore) and
+  # the Telegram alert credentials (each watch notifies through them).
+  watching = (config.modules.changedetection.enable or false) && (config.modules.telegramAlerts.enable or false);
 
   # One Authentik provider per scope (authentik-blueprints.nix pins their
   # client ids). Each id is tied to its own issuer, so a token from one
@@ -59,6 +62,13 @@ let
     SB_MCP_CLIENTS = builtins.toJSON clients;
     SB_MCP_PUBLIC_URL = "https://sba.${domain}/mcp";
     SB_MCP_PORT = toString port;
+  }
+  // lib.optionalAttrs watching {
+    # Hermes's sba-watch: page and price watches in changedetection.io.
+    SB_WATCH_URL = "http://127.0.0.1:${toString config.services.changedetection-io.port}";
+    SB_WATCH_DB_FILE = "%d/changedetection-db";
+    SB_ALERT_TOKEN_FILE = "%d/alert-token";
+    SB_ALERT_CHAT_FILE = "%d/alert-chat";
   }
   // lib.optionalAttrs (officeAccounts != [ ]) {
     SB_OFFICE_STATE = "/var/lib/${officeState}";
@@ -137,7 +147,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
     after = [
       "sba-init.service"
       "network-online.target"
-    ];
+    ]
+    ++ lib.optional watching "changedetection-io.service";
     requires = [ "sba-init.service" ];
     wants = [ "network-online.target" ];
     environment = env;
@@ -155,7 +166,13 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
         RuntimeDirectoryMode = "0750";
         UMask = "0007";
         LoadCredential = [ "caldav-password:${config.sops.secrets."sba/caldav_password".path}" ]
-          ++ map (account: "office-${account}:${config.sops.secrets.${officeSecret account}.path}") officeAccounts;
+          ++ map (account: "office-${account}:${config.sops.secrets.${officeSecret account}.path}") officeAccounts
+          ++ lib.optionals watching [
+            # The whole datastore: the API key is in it, and it is the owner's anyway.
+            "changedetection-db:${config.services.changedetection-io.datastorePath}/changedetection.json"
+            "alert-token:${config.sops.secrets."alerts/telegram_bot_token".path}"
+            "alert-chat:${config.sops.secrets."alerts/telegram_chat_id".path}"
+          ];
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;
@@ -168,9 +185,9 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
         ];
         # Outbound: Authentik's keys and Nextcloud by their public names (both
         # resolve to Cloudflare), and DNS (MagicDNS, inside the denied
-        # CGNAT/ULA ranges, so allowed explicitly). 127.0.0.1 is allowed only
-        # because the filter also applies to Caddy's inbound connections; this
-        # code dials loopback only through Unix sockets.
+        # CGNAT/ULA ranges, so allowed explicitly). 127.0.0.1 is allowed for
+        # Caddy's inbound connections (the filter applies both ways); the only
+        # loopback service this code dials is changedetection.io (watches).
         IPAddressAllow = [
           "127.0.0.1/32"
           "100.100.100.100/32"

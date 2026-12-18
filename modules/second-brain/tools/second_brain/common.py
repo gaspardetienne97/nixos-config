@@ -68,6 +68,10 @@ class Config:
     calendar_timezone: str = "UTC"
     office_credentials: tuple[tuple[str, Path], ...] = ()
     office_state: Path | None = None
+    watch_url: str = "http://127.0.0.1:5000"
+    watch_db_file: Path | None = None  # changedetection's datastore (its API key), a credential
+    alert_token_file: Path | None = None  # Telegram bot token, for watch notifications
+    alert_chat_file: Path | None = None
 
     @property
     def git_dir(self) -> Path:
@@ -124,6 +128,10 @@ def config() -> Config:
             if (path := _path_env(f"SB_OFFICE_{name.upper().replace('-', '_')}_FILE")) is not None
         ),
         office_state=_path_env("SB_OFFICE_STATE"),
+        watch_url=env("SB_WATCH_URL", "http://127.0.0.1:5000"),
+        watch_db_file=_path_env("SB_WATCH_DB_FILE"),
+        alert_token_file=_path_env("SB_ALERT_TOKEN_FILE"),
+        alert_chat_file=_path_env("SB_ALERT_CHAT_FILE"),
     )
 
 
