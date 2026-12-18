@@ -538,3 +538,20 @@ def test_write_list(monkeypatch, capsys, cfg):
     assert out["duplicate"] is True
     text = vault.current(cfg, "30-Resources/Lists/Date places.md")
     assert "- [ ] Bar Mercurio — tiny (" in text and ", hermes)" in text
+
+
+def test_docs_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
+    from second_brain import mcp_local
+
+    calls = []
+    monkeypatch.setenv("SB_MCP_SOCKET", "/run/sba/mcp/hermes.sock")
+    monkeypatch.setattr(mcp_local, "call", lambda sock, tool, args: calls.append((tool, args)) or {"ok": tool})
+    code, out = run(monkeypatch, capsys, cfg, ["sba-docs", "search", "passport", "--tag", "Identity", "--after", "2025-01-01"])
+    assert code == 0 and out == {"documents": {"ok": "docs_search"}}
+    assert calls[-1] == ("docs_search", {"query": "passport", "limit": 10, "tag": "Identity", "after": "2025-01-01"})
+    run(monkeypatch, capsys, cfg, ["sba-docs", "read", "12", "--page", "2"])
+    assert calls[-1] == ("docs_read", {"id": 12, "page": 2})
+    run(monkeypatch, capsys, cfg, ["sba-docs", "update", "12", "--tags", "Tax, IRS ,", "--access", "shared"])
+    assert calls[-1] == ("docs_update", {"id": 12, "access": "shared", "tags": ["Tax", "IRS"]})
+    run(monkeypatch, capsys, cfg, ["sba-docs", "file", "/var/lib/hermes/.hermes/cache/images/x.jpg", "--title", "Lease"])
+    assert calls[-1] == ("docs_file", {"path": "/var/lib/hermes/.hermes/cache/images/x.jpg", "title": "Lease", "access": "personal"})

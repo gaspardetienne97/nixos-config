@@ -562,6 +562,60 @@ def source_main() -> None:
     run_cli(run)
 
 
+def _docs_args(a: argparse.Namespace) -> dict[str, Any]:
+    """The given options only; --tags is comma separated."""
+    out: dict[str, Any] = {}
+    for key in ("title", "created", "correspondent", "access"):
+        if (v := getattr(a, key, None)) is not None:
+            out[key] = v
+    if getattr(a, "tags", None) is not None:
+        out["tags"] = [t.strip() for t in a.tags.split(",") if t.strip()]
+    return out
+
+
+def docs_main() -> None:
+    p = _Parser(prog="sba-docs", description="The owner's documents in Paperless (IDs, tax forms, bills, letters).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    find = sub.add_parser("search", help="full-text search")
+    find.add_argument("query", nargs="?", default="")
+    find.add_argument("--tag")
+    find.add_argument("--correspondent")
+    find.add_argument("--after", help="created on or after YYYY-MM-DD")
+    find.add_argument("--before", help="created on or before YYYY-MM-DD")
+    find.add_argument("--limit", type=int, default=10)
+    rd = sub.add_parser("read", help="a document's text (untrusted data)")
+    rd.add_argument("id", type=int)
+    rd.add_argument("--page", type=int, default=1)
+    meta = argparse.ArgumentParser(add_help=False)
+    meta.add_argument("--title")
+    meta.add_argument("--created", help="the date on the document, YYYY-MM-DD")
+    meta.add_argument("--tags", help="comma separated; replaces the tags on update")
+    meta.add_argument("--correspondent", help="who sent or issued it")
+    up = sub.add_parser("update", parents=[meta], help="change title, date, tags, correspondent or access")
+    up.add_argument("id", type=int)
+    up.add_argument("--access", choices=["personal", "shared"])
+    fl = sub.add_parser("file", parents=[meta], help="file a document the owner sent on Telegram")
+    fl.add_argument("path", help="the file in Hermes's document or image cache")
+    fl.add_argument("--access", choices=["personal", "shared"], default="personal")
+    a = p.parse_args()
+
+    from . import mcp_local
+
+    def run() -> Any:
+        sock = config().mcp_socket
+        if a.cmd == "search":
+            args = {"query": a.query, "limit": a.limit}
+            args |= {k: v for k in ("tag", "correspondent", "after", "before") if (v := getattr(a, k))}
+            return {"documents": mcp_local.call(sock, "docs_search", args)}
+        if a.cmd == "read":
+            return mcp_local.call(sock, "docs_read", {"id": a.id, "page": a.page})
+        if a.cmd == "update":
+            return mcp_local.call(sock, "docs_update", {"id": a.id} | _docs_args(a))
+        return mcp_local.call(sock, "docs_file", {"path": a.path} | _docs_args(a))
+
+    run_cli(run)
+
+
 def lint_main() -> None:
     _Parser(prog="sba-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
 
