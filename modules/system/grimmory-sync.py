@@ -1,4 +1,4 @@
-"""Reconcile declared Grimmory libraries through the v3.5.0 API."""
+"""Reconcile declared Grimmory libraries and OIDC login through the v3.5.0 API."""
 import argparse
 import copy
 import json
@@ -75,9 +75,98 @@ def reconcile(api, declarations):
     print(f'Grimmory libraries reconciled: {len(actions)} change(s)', flush=True)
 
 
+# PUT /settings takes AppSettingKey enum names; GET returns these AppSettings
+# fields (v3.5.0: AppSettingController, AppSettings).
+OIDC_SETTINGS = {
+    'OIDC_PROVIDER_DETAILS': 'oidcProviderDetails',
+    'OIDC_AUTO_PROVISION_DETAILS': 'oidcAutoProvisionDetails',
+    'OIDC_GROUP_SYNC_MODE': 'oidcGroupSyncMode',
+    'OIDC_FORCE_ONLY_MODE': 'oidcForceOnlyMode',
+}
+MANAGED = 'Managed by NixOS (modules/system/grimmory.nix)'
+
+
+def _normalized(value):
+    """Order-insensitive comparison for permission and library lists."""
+    if isinstance(value, dict):
+        return {k: _normalized(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return sorted((_normalized(v) for v in value), key=json.dumps)
+    return value
+
+
+def reconcile_oidc(api, desired):
+    library_ids = {lib['name']: lib['id'] for lib in api.request('libraries')}
+
+    def ids(names):
+        missing = [n for n in names if n not in library_ids]
+        if missing:
+            raise RuntimeError(f'OIDC config names unknown libraries: {missing}')
+        return sorted(library_ids[n] for n in names)
+
+    auto = desired['autoProvision']
+    wanted = {
+        'OIDC_PROVIDER_DETAILS': desired['provider'],
+        'OIDC_AUTO_PROVISION_DETAILS': {
+            'enableAutoProvisioning': auto['enable'],
+            'allowLocalAccountLinking': auto['linkLocalAccounts'],
+            'defaultPermissions': sorted(auto['permissions']),
+            'defaultLibraryIds': ids(auto['libraries']),
+        },
+        'OIDC_GROUP_SYNC_MODE': desired['groupSyncMode'],
+        'OIDC_FORCE_ONLY_MODE': desired['forceOnly'],
+    }
+
+    # Group mappings: exactly the declared set, matched by group claim. Resolve
+    # every body first so a bad declaration writes nothing (as for libraries).
+    bodies = [{
+        'oidcGroupClaim': group['group'],
+        'isAdmin': group['admin'],
+        'permissions': sorted(group['permissions']),
+        'libraryIds': ids(group['libraries']),
+        'description': MANAGED,
+    } for group in desired['groupMappings']]
+    existing = {m['oidcGroupClaim']: m for m in api.request('admin/oidc-group-mappings')}
+    mapping_writes = 0
+    for body in bodies:
+        current = existing.pop(body['oidcGroupClaim'], None)
+        if current is None:
+            api.request('admin/oidc-group-mappings', body, 'POST')
+            mapping_writes += 1
+        else:
+            seen = {k: current.get(k) for k in body} | {'isAdmin': current.get('isAdmin', current.get('admin'))}
+            if _normalized(seen) != _normalized(body):
+                api.request(f'admin/oidc-group-mappings/{current["id"]}', body | {'id': current['id']}, 'PUT')
+                mapping_writes += 1
+    for stale in existing.values():
+        api.request(f'admin/oidc-group-mappings/{stale["id"]}', None, 'DELETE')
+        mapping_writes += 1
+
+    current = api.request('settings')
+    changes = [{'name': key, 'value': value} for key, value in wanted.items()
+               if _normalized(current.get(OIDC_SETTINGS[key])) != _normalized(value)]
+    if changes:
+        api.request('settings', changes, 'PUT')
+
+    # Turn the login on only once the provider is proven reachable, so a typo
+    # or a missing Authentik provider cannot lock users out of a working setup.
+    # The settings above are saved either way, so the UI shows what failed.
+    toggled = desired['enabled'] != bool(current.get('oidcEnabled'))
+    if toggled:
+        if desired['enabled']:
+            result = api.request('settings/oidc/test', desired['provider'], 'POST')
+            if not result or not result.get('success'):
+                failed = [c.get('name') for c in (result or {}).get('checks', []) if c.get('status') == 'FAIL']
+                raise RuntimeError(f'OIDC connection test failed ({failed}); login left disabled')
+        api.request('settings', [{'name': 'OIDC_ENABLED', 'value': desired['enabled']}], 'PUT')
+    print(f'Grimmory OIDC reconciled: {len(changes) + toggled} setting(s), '
+          f'{mapping_writes} group mapping change(s)', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
+    parser.add_argument('--oidc', help='OIDC settings JSON (optional)')
     parser.add_argument('--credentials', required=True)
     args = parser.parse_args()
     credentials = json.loads(pathlib.Path(args.credentials).read_text())
@@ -87,6 +176,8 @@ def main():
     }, 'POST')
     api.token = response['accessToken']
     reconcile(api, json.loads(pathlib.Path(args.config).read_text()))
+    if args.oidc:
+        reconcile_oidc(api, json.loads(pathlib.Path(args.oidc).read_text()))
 
 
 if __name__ == '__main__':

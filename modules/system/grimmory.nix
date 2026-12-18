@@ -10,6 +10,56 @@ let
   booksDir = "${config.modules.nixarr.mediaDir}/books";
   bookdropDir = "${config.modules.nixarr.dataDir}/bookdrop";
   syncConfig = pkgs.writeText "grimmory-libraries.json" (builtins.toJSON cfg.settingsSync.libraries);
+
+  # Exactly the strings Grimmory v3.5.0 accepts (UserProvisioningService,
+  # OidcGroupMappingService); anything else would be silently ignored there.
+  permissions = [
+    "permissionUpload" "permissionDownload" "permissionEditMetadata" "permissionManageLibrary"
+    "permissionEmailBook" "permissionDeleteBook" "permissionAccessOpds" "permissionSyncKoreader"
+    "permissionSyncKobo" "permissionManageMetadataConfig" "permissionAccessBookdrop"
+    "permissionAccessLibraryStats" "permissionAccessUserStats" "permissionAccessTaskManager"
+    "permissionManageGlobalPreferences" "permissionManageIcons" "permissionManageFonts"
+    "permissionMoveOrganizeFiles" "permissionBulkAutoFetchMetadata" "permissionBulkCustomFetchMetadata"
+    "permissionBulkEditMetadata" "permissionBulkLockUnlockMetadata" "permissionBulkRegenerateCover"
+    "permissionBulkResetBookloreReadProgress" "permissionBulkResetBookReadStatus"
+    "permissionBulkResetKoReaderReadProgress"
+  ];
+  permissionList = lib.types.listOf (lib.types.enum permissions);
+  readerPermissions = [
+    "permissionDownload"
+    "permissionEmailBook"
+    "permissionAccessOpds"
+    "permissionSyncKoreader"
+    "permissionSyncKobo"
+  ];
+  oidcConfig = pkgs.writeText "grimmory-oidc.json" (
+    builtins.toJSON {
+      enabled = true;
+      provider = {
+        providerName = "Authentik";
+        # Public client (PKCE), provider generated in authentik-blueprints.nix.
+        clientId = "grimmory";
+        issuerUri = "https://auth.${config.homelab.domain}/application/o/grimmory-oidc/";
+        scopes = "openid profile email groups offline_access";
+        claimMapping = {
+          username = "preferred_username";
+          name = "name";
+          email = "email";
+          groups = "groups";
+        };
+      };
+      autoProvision = {
+        enable = true;
+        # An existing local account with the same username is linked, not duplicated.
+        linkLocalAccounts = true;
+        inherit (cfg.oidc.newUsers) permissions libraries;
+      };
+      # Replace: a user's rights follow their Authentik groups at every login.
+      groupSyncMode = "ON_LOGIN";
+      inherit (cfg.oidc) forceOnly;
+      groupMappings = cfg.oidc.groupMappings;
+    }
+  );
   grimmoryImage = pkgs.dockerTools.pullImage {
     imageName = "ghcr.io/grimmory-tools/grimmory";
     imageDigest = "sha256:bf6fe21c6e247597f7869664a440b5a34242e2d2940575cae39c17bfaa66dc0b";
@@ -56,6 +106,57 @@ in
       description = "Managed libraries. Existing paths and organization modes must match; undeclared libraries are preserved.";
     };
   };
+  options.modules.grimmory.oidc = {
+    enable = lib.mkEnableOption "Authentik login (native OIDC), applied by settingsSync through Grimmory's API";
+    forceOnly = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Hide the local login (admins keep /login?local=true).";
+    };
+    newUsers = {
+      permissions = lib.mkOption {
+        type = permissionList;
+        default = readerPermissions;
+        description = "Permissions of accounts created on first login (before group mapping applies).";
+      };
+      libraries = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ "Books" ];
+      };
+    };
+    groupMappings = lib.mkOption {
+      description = "Authentik group -> Grimmory rights; exactly this set (undeclared mappings are removed).";
+      type = lib.types.listOf (
+        lib.types.submodule {
+          options = {
+            group = lib.mkOption { type = lib.types.str; };
+            admin = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+            };
+            permissions = lib.mkOption {
+              type = permissionList;
+              default = [ ];
+            };
+            libraries = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ "Books" ];
+            };
+          };
+        }
+      );
+      default = [
+        {
+          group = "homelab-admin";
+          admin = true;
+        }
+        {
+          group = "family";
+          permissions = readerPermissions;
+        }
+      ];
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     sops.secrets."grimmory/admin_credentials" = lib.mkIf cfg.settingsSync.enable {
@@ -63,17 +164,24 @@ in
       restartUnits = [ "grimmory-settings-sync.service" ];
     };
     systemd.services.grimmory-settings-sync = lib.mkIf cfg.settingsSync.enable {
-      description = "Reconcile Grimmory libraries through its local API";
+      description = "Reconcile Grimmory libraries (and OIDC login) through its local API";
       wantedBy = [ "multi-user.target" ];
       requires = [ "podman-grimmory.service" ];
       after = [ "podman-grimmory.service" ];
+      # On a switch that adds the Authentik provider, this can run before the
+      # authentik worker has applied the blueprint; the OIDC test then fails
+      # and the login stays off. Retry a few times instead of giving up.
+      startLimitIntervalSec = 900;
+      startLimitBurst = 5;
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         DynamicUser = true;
         LoadCredential = [ "admin.json:${cfg.settingsSync.credentialsFile}" ];
-        ExecStart = "${pkgs.python3}/bin/python3 ${./grimmory-sync.py} --config ${syncConfig} --credentials %d/admin.json";
+        ExecStart = "${pkgs.python3}/bin/python3 ${./grimmory-sync.py} --config ${syncConfig}${lib.optionalString cfg.oidc.enable " --oidc ${oidcConfig}"} --credentials %d/admin.json";
         TimeoutStartSec = "5min";
+        Restart = "on-failure";
+        RestartSec = "60s";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
@@ -82,6 +190,10 @@ in
       };
     };
     assertions = [
+      {
+        assertion = cfg.oidc.enable -> cfg.settingsSync.enable;
+        message = "modules.grimmory.oidc is applied by settingsSync (it needs the admin credentials).";
+      }
       {
         assertion = config.modules.nixarr.enable;
         message = "Grimmory uses the nixarr media group and shared library directories.";
@@ -98,8 +210,14 @@ in
       icon = "booklore.png";
       subdomain = "books";
       port = 6060;
-      auth = "forward";
-      groups = [ "homelab-admin" ];
+      # Native OIDC (Settings > OIDC in Grimmory; public client "grimmory",
+      # PKCE) instead of forward auth: one login, and Grimmory's own API
+      # clients (Kobo sync, KOReader, OPDS) authenticate themselves.
+      auth = "oidc";
+      groups = [
+        "homelab-admin"
+        "family"
+      ];
       websockets = true;
       preserveHost = true;
       homepage = {
@@ -116,7 +234,13 @@ in
       "d ${stateDir} 0750 root media - -"
       "d ${stateDir}/data 0700 grimmory media - -"
       "d ${stateDir}/secrets 0700 root root - -"
-      "d ${stateDir}/database 0700 root root - -"
+      # MariaDB's datadir (/var/lib/mysql in the container), owned by the
+      # image's mysql user, uid/gid 999 (no userns remap; on the host 999 is
+      # avahi, which cannot traverse the 0750 root:media parent). A `d` rule
+      # re-applies owner and mode on every tmpfiles run: root:root here took the
+      # directory away from the running mysqld at each switch, and tables it had
+      # not opened yet (oidc_group_mapping) then looked missing.
+      "d ${stateDir}/database 0700 999 999 - -"
       "d ${bookdropDir} 2775 root media - -"
       "d ${booksDir} 2775 root media - -"
     ];

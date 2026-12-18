@@ -1,142 +1,152 @@
-# Nextcloud Server Module
-# Self-hosted cloud storage and collaboration platform
-# Features:
-# - File sync and sharing
-# - Integrated office suite (OnlyOffice)
-# - Calendar, contacts, and task management
-# - PostgreSQL database backend
-# - Redis caching for improved performance
-{ config, lib, pkgs, ... }:
-
+# Nextcloud: files, calendar, tasks, contacts, notes.
+#
+# Exposed through the homelab.services registry at cloud.<domain> with
+# auth = "oidc": Nextcloud runs the login itself via the user_oidc app against
+# Authentik (provider generated in authentik-blueprints.nix, fixed client id,
+# secret shared through sops like headscale). No forward auth, because
+# CalDAV/CardDAV clients (DAVx5, Tasks.org) and the Nextcloud apps cannot follow
+# an Authentik browser redirect; they use Login Flow v2 or app passwords.
+#
+# Nextcloud's own nginx listens on 127.0.0.1 only; Caddy fronts it (Caddy owns
+# 80/443). Fresh install on 2026-09-27 (the unused 2024 attempt was deleted).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.modules.nextcloud;
+  host = "${cfg.subdomain}.${config.homelab.domain}";
+  authentikHost = "auth.${config.homelab.domain}";
+  occ = lib.getExe config.services.nextcloud.occ;
+in
 {
   options.modules.nextcloud = {
     enable = lib.mkEnableOption "Nextcloud server";
+    subdomain = lib.mkOption {
+      type = lib.types.str;
+      default = "cloud";
+    };
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8095;
+      description = "Loopback port of Nextcloud's nginx, proxied by Caddy.";
+    };
+    groups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "homelab-admin" ];
+      description = "Authentik groups allowed to sign in.";
+    };
   };
 
-  config = lib.mkIf config.modules.nextcloud.enable {
+  config = lib.mkIf cfg.enable {
     services.nextcloud = {
       enable = true;
-      package = pkgs.nextcloud31;
-      hostName = "gaspardetienne.com";
-      autoUpdateApps.startAt = "05:00:00";
-      datadir = "/vault/datastorage/nextcloud-data";
-      # Let NixOS install and configure the database automatically.
-      database.createLocally = true;
-
-      # Let NixOS install and configure Redis caching automatically.
-      configureRedis = true;
-
-      # Increase the maximum file upload size to avoid problems uploading videos.
-      maxUploadSize = "50G";
+      package = pkgs.nextcloud35;
+      hostName = host;
+      # TLS ends at Cloudflare; this makes Nextcloud generate https:// URLs.
       https = true;
-      autoUpdateApps.enable = true;
+      datadir = "/vault/datastorage/nextcloud-data";
+      database.createLocally = true;
+      configureRedis = true;
+      maxUploadSize = "16G";
+
+      # Apps come from nixpkgs, pinned with the system; no app store.
+      appstoreEnable = false;
       extraAppsEnable = true;
-      extraApps = with config.services.nextcloud.package.packages.apps; {
-        # List of apps we want to install and are already packaged in
-        # https://github.com/NixOS/nixpkgs/blob/master/pkgs/servers/nextcloud/packages/nextcloud-apps.json
-        inherit
+      extraApps = {
+        inherit (config.services.nextcloud.package.packages.apps)
           calendar
           contacts
-          mail
+          deck
           notes
-          onlyoffice
           tasks
+          user_oidc
           ;
       };
 
       config = {
         dbtype = "pgsql";
-        dbuser = config.users.users.nextcloud.name;
-        dbhost = "/run/postgresql"; # nextcloud will add /.s.PGSQL.5432 by itself
-        dbname = config.users.users.nextcloud.name;
-        adminpassFile = config.sops.secrets."nextcloud/admin_pass".path;
-        adminuser = "root";
       };
-      settings =
-        let
-          protocol = "https";
-          dir = "/nextcloud";
-          host = "127.0.0.1";
-        in
-        {
-          trusted_proxies = [ "127.0.0.1" ];
-          trusted_domains = [ "/cloud" ];
-          overwriteprotocol = protocol;
-          overwritehost = host;
-          overwritewebroot = dir;
-          overwrite.cli.url = "${protocol}://${host}${dir}/";
-          htaccess.RewriteBase = dir;
-          default_phone_region = "US";
-          mail_smtpmode = "sendmail";
-          mail_sendmailmode = "pipe";
-        };
-      # nginx.enableFastcgiRequestBuffering = true;
+
+      settings = {
+        trusted_proxies = [
+          "127.0.0.1"
+          "::1"
+        ];
+        overwriteprotocol = "https";
+        "overwrite.cli.url" = "https://${host}";
+        default_phone_region = "US";
+        # Heavy background jobs at 06:00-10:00 UTC (night in New York).
+        maintenance_window_start = 6;
+        log_type = "file";
+      };
+
+      phpOptions."opcache.interned_strings_buffer" = "16";
     };
 
-    services.postgresql = {
-      enable = true;
-      ensureDatabases = [ config.users.users.nextcloud.name ];
-      ensureUsers = [
-        {
-          name = config.users.users.nextcloud.name;
-          ensureDBOwnership = true;
-        }
-      ];
-    };
-
-    services.onlyoffice = {
-      enable = true;
-      hostname = "/office";
-      #services.onlyoffice.jwtSecretFile =config.sops.
-    };
-    # services.nginx.enable = false;
-    users.users.nginx.isSystemUser = true;
-    users.users.nginx.group = "nginx";
-    users.groups.nginx = { };
-
-    services.phpfpm.pools.nextcloud.settings = lib.mkMerge [
+    # Nextcloud's module creates this vhost; keep it off 80/443 (Caddy's).
+    services.nginx.virtualHosts.${host}.listen = [
       {
-        # Default settings
+        addr = "127.0.0.1";
+        inherit (cfg) port;
       }
-      (lib.mkIf config.modules.caddy.enable {
-        "listen.owner" = config.services.caddy.user;
-        "listen.group" = config.services.caddy.group;
-      })
     ];
-    
-    # Configure user groups
-    users.users.gaspard.extraGroups = [ config.users.users.nextcloud.name ];
-    
-    # Only configure caddy user if caddy is enabled
-    users.users.caddy = lib.mkIf config.modules.caddy.enable {
-      extraGroups = [ config.users.users.nextcloud.name ];
-    };
 
-    # ensure that postgres is running *before* running the setup
-    systemd.services."nextcloud-setup" = {
-      requires = [ "postgresql.service" ];
-      after = [ "postgresql.service" ];
-    };
-    # Open to groups, allowing for backups
-    systemd.services.phpfpm-nextcloud.serviceConfig.StateDirectoryMode = "0770";
-
-    # Log metrics to prometheus
-    /*
-      networking.hosts."127.0.0.1" = [ config.hostnames.content ];
-      services.prometheus.exporters.nextcloud = {
-        enable = config.prometheus.exporters.enable;
-        username = config.services.nextcloud.config.adminuser;
-        url = "https://${config.hostnames.content}";
-        passwordFile = config.services.nextcloud.config.adminpassFile;
+    # Declare the Authentik login provider (idempotent upsert on every start).
+    systemd.services.nextcloud-oidc-provider = {
+      description = "Configure Nextcloud's Authentik (user_oidc) provider";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "nextcloud-setup.service" ];
+      requires = [ "nextcloud-setup.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "nextcloud";
+        LoadCredential = [ "client-secret:${config.sops.secrets."nextcloud/oidc_client_secret".path}" ];
       };
-      prometheus.scrapeTargets = [
-        "127.0.0.1:${
-          builtins.toString config.services.prometheus.exporters.nextcloud.port
-        }"
-      ];
-    */
-    # Allows nextcloud-exporter to read passwordFile
-    # users.users.nextcloud-exporter.extraGroups = [ "nextcloud" ];
+      script = ''
+        ${occ} user_oidc:provider Authentik \
+          --clientid=nextcloud \
+          --clientsecret-file="$CREDENTIALS_DIRECTORY/client-secret" \
+          --discoveryuri=https://${authentikHost}/application/o/nextcloud-oidc/.well-known/openid-configuration \
+          --scope="openid email profile" \
+          --unique-uid=0 \
+          --mapping-uid=preferred_username \
+          --mapping-display-name=name \
+          --mapping-email=email
+      '';
+    };
 
+    sops.secrets = {
+      # The break-glass admin ("root"); day-to-day login is via Authentik.
+      # nixpkgs dropped services.nextcloud.config.adminuser/adminpassFile on
+      # the 2026-11 bump, so this is no longer wired into the module -- the
+      # account already exists in the database, and a new one would be made
+      # with `nextcloud-occ user:add`. Kept so the password stays recoverable.
+      "nextcloud/admin_pass" = {
+        owner = "nextcloud";
+        mode = "0400";
+      };
+      "nextcloud/oidc_client_secret" = {
+        owner = "nextcloud";
+        mode = "0400";
+        restartUnits = [ "nextcloud-oidc-provider.service" ];
+      };
+    };
+
+    homelab.services.nextcloud = {
+      displayName = "Nextcloud";
+      inherit (cfg) subdomain port groups;
+      auth = "oidc";
+      # Nextcloud builds its URLs and checks trusted_domains from Host.
+      preserveHost = true;
+      icon = "nextcloud.png";
+      homepage = {
+        category = "Cloud & Productivity";
+        description = "Files, calendar and tasks";
+      };
+    };
   };
 }

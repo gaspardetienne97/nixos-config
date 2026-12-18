@@ -103,6 +103,11 @@ now set to `false`.
 
 ## Jellyseerr
 
+> Superseded by the December 2026 Seerr rollout: the explicitly approved OIDC
+> preview is now pinned in `modules/system/seerr-preview.nix`, with a native
+> Authentik provider and access for admins, family, and friends. Existing users
+> link Authentik in Profile → Settings → Linked Accounts. See README.md.
+
 Upstream OIDC is still **preview-only** (`preview-new-oidc` image); the stable
 release has no OIDC. No action needed: Jellyseerr authenticates users against
 Jellyfin, so once Jellyfin binds to LDAP, Jellyseerr inherits the same

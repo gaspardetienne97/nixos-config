@@ -241,13 +241,15 @@ in
       };
 
       jellyseerr = lib.mkIf config.nixarr.seerr.enable {
-        displayName = "Jellyseerr";
+        displayName = "Seerr";
         subdomain = "requests";
         port = 5055;
-        auth = "forward";
+        auth = "oidc";
+        preserveHost = true;
         groups = [
           "homelab-admin"
           "family"
+          "friends"
         ];
         icon = "seerr.png";
         homepage = {
@@ -576,6 +578,7 @@ in
       # subdomain, Authentik provider and homepage widget type, none of which
       # renamed.
       seerr.enable = true;
+      seerr.package = import ./seerr-preview.nix { inherit pkgs; };
 
       # Prometheus exporters for all services
       exporters.enable = true;
@@ -815,6 +818,15 @@ in
     };
 
     # Service dependencies and ordering
+    # The initial OIDC rollout used narrow persistent overrides to avoid
+    # activating unrelated pending changes. Retire them on the next switch,
+    # when this configuration supplies the same package and proxy route.
+    system.activationScripts.seerr-oidc-rollout-cleanup.text = ''
+      rm -f /etc/systemd/system.control/seerr.service.d/oidc-preview.conf
+      rm -f /etc/systemd/system.control/caddy.service.d/seerr-oidc.conf
+      rm -f /nix/var/nix/gcroots/seerr-oidc-preview
+    '';
+
     systemd.services = {
       shelfmark = lib.mkIf config.nixarr.shelfmark.enable {
         requires = [ "prowlarr-api.service" ];

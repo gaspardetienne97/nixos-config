@@ -142,11 +142,24 @@ in
         example = [ "me@example.com" ];
         description = ''
           Emails, as Authentik reports them, of the people allowed into /admin
-          (CMS_OWNER_EMAILS). Empty leaves /admin off. The gate trusts that
-          email, so Authentik must not let users change their own email.
+          (CMS_OWNER_EMAILS). Empty leaves /admin off. Owners must also be in
+          ownerGroup, since whoever enrolls through an invitation types their
+          own email.
+        '';
+      };
+
+      ownerGroup = lib.mkOption {
+        type = lib.types.str;
+        default = "homelab-admin";
+        description = ''
+          The Authentik group owners must also be in (CMS_OWNER_GROUP), read
+          from the "groups" claim of the ID token Authentik issues at sign-in,
+          so a change takes effect at the owner's next sign-in. Keep it a group
+          no invitation or enrollment flow assigns. Empty leaves /admin off.
         '';
       };
     };
+
     scores = {
       enable = lib.mkEnableOption ''
         Woodshed's MuseScore scores on this server: a scores folder the site
@@ -226,8 +239,11 @@ in
       }
     ];
 
-    warnings = lib.optional (cfg.cms.enable && cfg.cms.ownerEmails == [ ])
-      "modules.website.cms is on but cms.ownerEmails is empty, so /admin stays off.";
+    warnings =
+      lib.optional (cfg.cms.enable && cfg.cms.ownerEmails == [ ])
+        "modules.website.cms is on but cms.ownerEmails is empty, so /admin stays off."
+      ++ lib.optional (cfg.cms.enable && cfg.cms.ownerGroup == "")
+        "modules.website.cms is on but cms.ownerGroup is empty, so /admin stays off.";
 
     # Create a systemd service to run your SvelteKit app
     systemd.services.personal-website = {
@@ -271,8 +287,9 @@ in
         AUTHENTIK_CLIENT_ID = "personal-website";
       }
       // lib.optionalAttrs (cfg.cms.enable && cfg.cms.ownerEmails != [ ]) {
-        # Not a secret; the GitHub token comes through EnvironmentFile.
+        # Not secrets; the GitHub token comes through EnvironmentFile.
         CMS_OWNER_EMAILS = lib.concatStringsSep "," cfg.cms.ownerEmails;
+        CMS_OWNER_GROUP = cfg.cms.ownerGroup;
       };
       serviceConfig = {
         Type = "simple";

@@ -255,6 +255,20 @@ This connection is **not enabled for native clients by the current authenticatio
 
 Bookmark `https://services.gaspardetienne.com` as the entry point to all services. Use Safari/Chrome for movie/TV requests at `https://requests.gaspardetienne.com` and book/audiobook searches at `https://shelfmark.gaspardetienne.com`. You can add these pages to the phone's home screen. Seerr and Shelfmark request or acquire media; playback happens in the library clients above. Requests are subject to the account's group permissions, and the new book services initially allow `homelab-admin` only.
 
+Seerr uses the experimental OIDC source pinned in `modules/system/seerr-preview.nix`.
+Authentik's `jellyseerr-oidc` application allows `homelab-admin`, `family`, and
+`friends`. Existing Seerr users must sign in with their existing login once, then
+link **Authentik** under **Profile → Settings → Linked Accounts**. Subsequent
+sign-ins use the Authentik button. New users receive Seerr's default permissions.
+The confidential client credentials and OIDC settings live in Seerr's private
+`settings.json`, outside the Nix store; Authentik blueprints preserve the generated
+credentials. Back up the complete state directory before changing preview revisions.
+Rollback to stable requires restoring the pre-upgrade database and settings together.
+The initial rollout backup and rollback script are under
+`/data/.state/nixarr/setup-backups/seerr-oidc-20261211/` (root-only).
+Persistent systemd overrides apply only Seerr and its Caddy route until the next
+NixOS switch; `seerr-oidc-rollout-cleanup` then removes those overrides.
+
 ### Compare Navidrome and Jellyfin for music
 
 `modules/system/navidrome.nix` uses the native NixOS Navidrome module, with no container or additional API reconciler. Both servers read `/data/library/music`; Lidarr remains the importer. Navidrome's service mounts the music library read-only and scans every 15 minutes. Its own state lives at `/var/lib/navidrome`. Playlists, favorites and listening history are separate from Jellyfin.

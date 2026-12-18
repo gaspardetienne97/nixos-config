@@ -29,6 +29,14 @@ let
   # integration; the attr name must match the homelab.services registry key.
   # Adding/removing an OIDC integration is a single edit here.
   oidcProviders = {
+    jellyseerr = {
+      appName = "Seerr";
+      redirectUris = [
+        "${url services.jellyseerr}/login"
+        "${url services.jellyseerr}/profile/settings/linked-accounts"
+      ];
+      grantTypes = [ "authorization_code" "refresh_token" ];
+    };
     grafana = {
       appName = "Grafana";
       redirectUris = [ "${url services.grafana}/login/generic_oauth" ];
@@ -51,6 +59,41 @@ let
       clientId = "headscale";
       clientSecretEnv = "HEADSCALE_OIDC_SECRET";
     };
+    nextcloud = {
+      appName = "Nextcloud";
+      # user_oidc's callback, with and without Nextcloud's front controller.
+      redirectUris = [
+        "${url services.nextcloud}/apps/user_oidc/code"
+        "${url services.nextcloud}/index.php/apps/user_oidc/code"
+      ];
+      # Fixed like headscale: nextcloud-oidc-provider.service passes the same
+      # client id and the sops secret to `occ user_oidc:provider`.
+      clientId = "nextcloud";
+      clientSecretEnv = "NEXTCLOUD_OIDC_SECRET";
+      # Created after authentik's grant_types backfill; see mkOauth2Provider.
+      grantTypes = [
+        "authorization_code"
+        "refresh_token"
+      ];
+    };
+    grimmory = {
+      appName = "Grimmory";
+      # Grimmory's OIDC docs: exact callback; public client using PKCE. The
+      # second is the mobile app's (Grimmory's default oidc_redirect_uris);
+      # PKCE keeps an intercepted code useless to another app on the scheme.
+      redirectUris = [
+        "${url services.grimmory}/oauth2-callback"
+        "grimmory://oauth2-callback"
+      ];
+      clientId = "grimmory";
+      clientType = "public";
+      # Grimmory asks for refresh tokens.
+      extraScopes = [ "offline_access" ];
+      grantTypes = [
+        "authorization_code"
+        "refresh_token"
+      ];
+    };
     jellyfin = {
       appName = "Jellyfin";
       # JellyfinSecurity plugin; the last path segment is the slug of the
@@ -59,7 +102,110 @@ let
       # and is archived — see docs/plans/2026-07-28-service-auth-integration.md.
       redirectUris = [ "${url services.jellyfin}/TwoFactorAuth/Oidc/Callback/authentik" ];
     };
-  };
+  }
+  # Gated with the site's own wiring in personal-website.nix: the provider
+  # pins client_secret to !Env PERSONAL_WEBSITE_OIDC_SECRET, so applying it
+  # before that value exists in authentik's environmentFile would create a
+  # provider with no usable secret.
+  // lib.optionalAttrs config.modules.website.auth.enable {
+    personal-website = {
+      appName = "Personal Site";
+      # Served at the apex by caddy.nix's @root handler, so there is no
+      # homelab.services entry and no subdomain of its own; launchUrl, icon
+      # and groups live here instead. See tableOnlyOidc.
+      launchUrl = "https://${domain}";
+      icon = "svelte.png";
+      # Deliberately narrow. The site creates an account on first sign-in for
+      # anyone authentik lets through, and it is a personal site — see
+      # handoff/homelab-auth.md in the website repo.
+      groups = [ "homelab-admin" ];
+      # Better Auth's callback. The provider id "authentik" is part of the
+      # path, so this URI is not freely chosen.
+      redirectUris = [ "https://${domain}/api/auth/callback/authentik" ];
+      # Fixed like headscale and nextcloud: the site reads the same sops value
+      # through its EnvironmentFile, so both ends must agree up front rather
+      # than using whatever authentik would generate.
+      clientId = "personal-website";
+      clientSecretEnv = "PERSONAL_WEBSITE_OIDC_SECRET";
+      # Required: this provider is created fresh, and authentik 2026.8 refuses
+      # any flow absent from grant_types (only providers predating migration
+      # 0032 were backfilled). Without this the authorization-code flow is
+      # rejected and sign-in fails.
+      grantTypes = [
+        "authorization_code"
+        "refresh_token"
+      ];
+    };
+  }
+  // lib.optionalAttrs (config.modules.secondBrain.enable && config.modules.secondBrain.mcp.enable) (
+    let
+      # MCP clients sign in through these. The apps call back to their own
+      # servers; Claude Code and Codex listen on a random local port.
+      claudeApps = [
+        "https://claude.ai/api/mcp/auth_callback"
+        "https://claude.com/api/mcp/auth_callback"
+      ];
+      # ChatGPT gives each connector its own callback (seen in the Phase 2
+      # spike); its form shows it before the connector is created. Safe as a
+      # pattern only for confidential clients: a connector still needs the secret.
+      chatgptConnectors = {
+        mode = "regex";
+        url = ''https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+'';
+      };
+      localCallback = {
+        mode = "regex";
+        url = ''http://(localhost|127\.0\.0\.1):[0-9]+/.*'';
+      };
+      mcpProvider = extra: {
+        grantTypes = [
+          "authorization_code"
+          "refresh_token"
+        ];
+        extraScopes = [ "offline_access" ]; # the apps keep a refresh token
+      } // extra;
+    in
+    {
+      # Personal scope: the phone apps and the owner's own machines. The
+      # client ids are pinned: sba-mcp maps each to its scope (mcp.nix).
+      sba = mcpProvider {
+        appName = "Second Brain Assistant";
+        clientId = "sba";
+        redirectUris = claudeApps ++ [
+          chatgptConnectors
+          localCallback
+        ];
+      };
+      # Work scope: the work Mac's agents (Claude Code, Codex, Al) see only
+      # shared notes. Table-only: it shares sba's subdomain, so it has
+      # no registry entry. Public (PKCE, no secret): Codex would keep a secret
+      # in plain text in ~/.codex/config.toml (seen in the Phase 2 spike).
+      # Without a secret, any web app could be set up with this client id, so
+      # codes only go to a local listener (the CLIs), and the consent page
+      # makes a stray sign-in link visible instead of silently approved.
+      sba-work = mcpProvider {
+        appName = "Second Brain Assistant (work)";
+        clientId = "sba-work";
+        clientType = "public";
+        authorizationFlow = "default-provider-authorization-explicit-consent";
+        launchUrl = "https://sba.${domain}/";
+        icon = "obsidian.png";
+        groups = [ "homelab-admin" ];
+        redirectUris = [ localCallback ];
+      };
+      # Work scope for the work Claude and ChatGPT web accounts (company
+      # workspaces): confidential, so a connector needs the secret, which lives
+      # only in those connectors' settings; consent page as for sba-work.
+      sba-work-web = mcpProvider {
+        appName = "Second Brain Assistant (work web)";
+        clientId = "sba-work-web";
+        authorizationFlow = "default-provider-authorization-explicit-consent";
+        launchUrl = "https://sba.${domain}/";
+        icon = "obsidian.png";
+        groups = [ "homelab-admin" ];
+        redirectUris = claudeApps ++ [ chatgptConnectors ];
+      };
+    }
+  );
   knownOidcKeys = lib.attrNames oidcProviders;
 
   # A service registering auth = "oidc" without a matching provider/app above
@@ -77,7 +223,20 @@ let
 
   groupUnion = svcs: lib.unique (lib.naturalSort (lib.concatMap (s: s.groups) (lib.attrValues svcs)));
   allGroups = groupUnion services;
-  oidcGroups = groupUnion oidcServices;
+
+  # Providers in oidcProviders with no homelab.services entry. The registry
+  # gives every service one subdomain vhost, which cannot describe the
+  # personal site: caddy.nix serves it at the apex from a hand-written @root
+  # handler. Such providers are declared in the table only and carry their own
+  # launchUrl, icon and groups.
+  tableOnlyOidc = lib.filterAttrs (key: _: !(services ? ${key})) oidcProviders;
+
+  # Table groups win over the registry's, so a table-only provider can be
+  # scoped more tightly than the service it sits next to.
+  oidcGroupsFor = key: oidcProviders.${key}.groups or oidcServices.${key}.groups;
+  oidcGroups = lib.unique (
+    lib.naturalSort (lib.concatMap oidcGroupsFor (lib.attrNames oidcProviders))
+  );
 
   header = ''
     # GENERATED from homelab.services by modules/system/authentik-blueprints.nix
@@ -179,7 +338,33 @@ let
   # cascade via Django .delete()).
   legacyAbsentEntries = [
     ''
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: jellyseerr
+    ''
+    ''
+      - model: authentik_providers_proxy.proxyprovider
+        state: absent
+        identifiers:
+          name: Jellyseerr Proxy
+    ''
+    ''
       # ── Legacy cleanup (proxy-era objects) ──────────────────────────────────
+      # Grimmory now uses native OIDC (app slug grimmory-oidc); slug grimmory was the proxy-era app.
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: grimmory
+    ''
+    ''
+      # Grimmory proxy provider superseded by native OIDC (public client, PKCE).
+      - model: authentik_providers_proxy.proxyprovider
+        state: absent
+        identifiers:
+          name: Grimmory Proxy
+    ''
+    ''
       # Jellyfin now uses native OIDC (app slug jellyfin-oidc); slug jellyfin was the proxy-era app.
       - model: authentik_core.application
         state: absent
@@ -194,7 +379,7 @@ let
           slug: immich
     ''
     ''
-      # Nextcloud module is disabled; app no longer registered in homelab.services.
+      # Nextcloud now uses native OIDC (app slug nextcloud-oidc); slug nextcloud was the proxy-era app.
       - model: authentik_core.application
         state: absent
         identifiers:
@@ -229,7 +414,7 @@ let
           name: Immich Proxy
     ''
     ''
-      # Nextcloud proxy provider: module disabled.
+      # Nextcloud proxy provider superseded by native OIDC (user_oidc).
       - model: authentik_providers_proxy.proxyprovider
         state: absent
         identifiers:
@@ -315,7 +500,7 @@ let
           name: "${lib.toSentenceCase name} OAuth2"
         attrs:
           name: "${lib.toSentenceCase name} OAuth2"
-          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          authorization_flow: !Find [authentik_flows.flow, [slug, ${p.authorizationFlow or "default-provider-authorization-implicit-consent"}]]
           invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
           # Without a signing key authentik signs id_tokens with HS256 and serves
           # an empty JWKS; Immich (oauth4webapi) rejects that with "unexpected JWT
@@ -330,29 +515,48 @@ let
           # alone. headscale needs both ends to agree up front, so it pins them.
           # Kept to one line each: a multi-line interpolation loses its column.
           ${lib.optionalString (p ? clientId) "client_id: \"${p.clientId}\""}
-          ${lib.optionalString (p ? clientId) "client_secret: !Env ${p.clientSecretEnv}"}
+          ${lib.optionalString (p ? clientSecretEnv) "client_secret: !Env ${p.clientSecretEnv}"}
+          # authentik 2026.8 refuses flows not in grant_types, and a provider
+          # created today gets an empty list (only pre-existing ones were
+          # backfilled by migration 0032). Set per provider, so providers that
+          # already work are not touched.
+          ${lib.optionalString (p ? grantTypes) "grant_types: [${lib.concatStringsSep ", " p.grantTypes}]"}
+          # Public clients (PKCE, no secret), e.g. Grimmory; default confidential.
+          ${lib.optionalString (p ? clientType) "client_type: ${p.clientType}"}
           property_mappings:
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-email"]]
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-openid"]]
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-profile"]]
             - !KeyOf scope-groups
+            ${lib.concatMapStringsSep "\n        " (s: "- !Find [authentik_providers_oauth2.scopemapping, [managed, \"goauthentik.io/providers/oauth2/scope-${s}\"]]") (p.extraScopes or [ ])}
           # redirect_uris is deliberately the last attr: its list items are
           # appended below this template, so nothing may follow the splice.
           redirect_uris:
     ''
-    + lib.concatMapStrings (u: "      - matching_mode: strict\n        url: \"${u}\"\n") p.redirectUris;
+    + lib.concatMapStrings (
+      # A string is matched exactly; { mode = "regex"; url; } is a regex,
+      # single-quoted so YAML keeps its backslashes.
+      u:
+      if builtins.isAttrs u then
+        "      - matching_mode: ${u.mode}\n        url: '${u.url}'\n"
+      else
+        "      - matching_mode: strict\n        url: \"${u}\"\n"
+    ) p.redirectUris;
 
-  mkOidcApp = key: appName: ''
+  # `key` matches the homelab.services registry key, except for providers in
+  # tableOnlyOidc: those are served somewhere the registry cannot describe, so
+  # they carry their own launch URL and icon.
+  mkOidcApp = key: p: ''
     - model: authentik_core.application
       state: present
       id: "app-${key}-oidc"
       identifiers:
         slug: "${key}-oidc"
       attrs:
-        name: "${appName}"
+        name: "${p.appName}"
         slug: "${key}-oidc"
-        meta_launch_url: "${url services.${key}}"
-        icon: ${builtins.toJSON (iconUrl services.${key}.icon)}
+        meta_launch_url: "${p.launchUrl or (url services.${key})}"
+        icon: ${builtins.toJSON (iconUrl (p.icon or services.${key}.icon))}
         open_in_new_tab: true
         provider: !KeyOf "provider-${key}-oidc"
   '';
@@ -360,16 +564,19 @@ let
   oidcEntries =
     [ scopeMappingEntry ]
     ++ lib.mapAttrsToList mkOauth2Provider oidcProviders
-    ++ lib.mapAttrsToList (key: p: mkOidcApp key p.appName) oidcProviders
+    ++ lib.mapAttrsToList mkOidcApp oidcProviders
     ++ map (mkGroup "oidc-group-") oidcGroups
     ++ lib.concatMap (
       key:
       mkBindings {
         targetId = "app-${key}-oidc";
         groupIdPrefix = "oidc-group-";
-        groups = oidcServices.${key}.groups;
+        groups = oidcGroupsFor key;
       }
-    ) checkedOidcKeys;
+      # checkedOidcKeys comes first so the registry/table consistency check is
+      # still forced. Table-only providers need bindings too: without one,
+      # every authentik user can reach the application.
+    ) (checkedOidcKeys ++ lib.attrNames tableOnlyOidc);
 
   # ── Guest onboarding document ──────────────────────────────────────────────
   # Two supported ways in, because authentik cannot combine them into one:
