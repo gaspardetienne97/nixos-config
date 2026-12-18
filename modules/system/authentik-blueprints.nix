@@ -137,6 +137,21 @@ let
       ];
     };
   }
+  // lib.optionalAttrs (config.modules.paperless.enable or false) {
+    paperless = {
+      appName = "Paperless";
+      # django-allauth's OpenID Connect callback; "authentik" is the
+      # provider_id in PAPERLESS_SOCIALACCOUNT_PROVIDERS (paperless.nix).
+      redirectUris = [ "${url services.paperless}/accounts/oidc/authentik/login/callback/" ];
+      # Public client using PKCE, like Grimmory (no secret to share).
+      clientId = "paperless";
+      clientType = "public";
+      grantTypes = [
+        "authorization_code"
+        "refresh_token"
+      ];
+    };
+  }
   // lib.optionalAttrs (config.modules.secondBrain.enable && config.modules.secondBrain.mcp.enable) (
     let
       # MCP clients sign in through these. The apps call back to their own

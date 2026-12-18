@@ -38,6 +38,7 @@
     ../../modules/system/minecraft.nix
     ../../modules/system/headscale.nix
     ../../modules/system/changedetection.nix
+    ../../modules/system/paperless.nix
     ../../modules/system/telegram-alerts.nix
     ../../modules/second-brain
     ./hardware-configuration.nix
@@ -54,6 +55,11 @@
       #firefly.enable = true;
       ollama.enable = true;
       changedetection.enable = true;
+      # Documents: docs.<domain>, OCR, local AI tagging, the assistant's docs_* tools.
+      paperless = {
+        enable = true;
+        ownerUsername = "gaspardetienne97";
+      };
       # Alerts (Alertmanager, fail2ban bans, these units failing) on Telegram,
       # through the Second Brain Assistant's bot.
       telegramAlerts = {
