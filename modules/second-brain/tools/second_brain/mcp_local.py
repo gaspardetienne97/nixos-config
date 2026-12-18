@@ -1,5 +1,4 @@
-"""Call sba-mcp's local Unix socket (personal scope, no token): how Hermes's
-sba-task reaches Nextcloud tasks without holding the Nextcloud password."""
+"""Call sba-mcp's local Unix socket without exposing its Nextcloud credential to Hermes."""
 
 from __future__ import annotations
 
@@ -28,7 +27,7 @@ async def _call(sock: Path, tool: str, args: dict[str, Any]) -> Any:
 
 def call(sock: Path | None, tool: str, args: dict[str, Any]) -> Any:
     if sock is None:
-        raise ToolError("SB_MCP_SOCKET is not set: tasks go through sba-mcp")
+        raise ToolError("SB_MCP_SOCKET is not set: Nextcloud tools go through sba-mcp")
     try:
         return asyncio.run(asyncio.wait_for(_call(sock, tool, args), TIMEOUT + 5))
     except ToolError:

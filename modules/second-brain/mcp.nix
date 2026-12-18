@@ -17,6 +17,9 @@ let
   domain = config.homelab.domain;
   port = 8770;
   sandbox = import ./sandbox.nix { inherit lib; };
+  officeAccounts = lib.unique cfg.mcp.officeAccounts;
+  officeSecret = account: "sba/office_${account}";
+  officeState = "sba-office";
 
   # One Authentik provider per scope (authentik-blueprints.nix pins their
   # client ids). Each id is tied to its own issuer, so a token from one
@@ -48,13 +51,26 @@ let
     SB_CALDAV_URL = "https://cloud.${domain}/remote.php/dav";
     SB_CALDAV_USER = cfg.nextcloudUser;
     SB_CALDAV_PASSWORD_FILE = "%d/caldav-password";
+    SB_CALENDAR_ID = if cfg.mcp.calendarId == null then "" else cfg.mcp.calendarId;
+    SB_CALENDAR_TIMEZONE = if config.time.timeZone == null then "UTC" else config.time.timeZone;
     SB_OLLAMA_SOCKET = cfg.mcp.ollamaSocket;
     SB_MCP_SOCKET = cfg.mcp.hermesSocket;
     SB_MCP_ISSUER = clients.sba.issuer;
     SB_MCP_CLIENTS = builtins.toJSON clients;
     SB_MCP_PUBLIC_URL = "https://sba.${domain}/mcp";
     SB_MCP_PORT = toString port;
-  };
+  }
+  // lib.optionalAttrs (officeAccounts != [ ]) {
+    SB_OFFICE_STATE = "/var/lib/${officeState}";
+    SB_OFFICE_ACCOUNTS = lib.concatStringsSep " " officeAccounts;
+  }
+  // lib.listToAttrs (
+    map (
+      account:
+      lib.nameValuePair "SB_OFFICE_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] account)}_FILE"
+        "%d/office-${account}"
+    ) officeAccounts
+  );
 
   # The vault as Hermes sees it: /vault becomes an empty read-only tmpfs
   # (backups, Nextcloud data, ...), with only the vault mounted back.
@@ -110,7 +126,10 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
 
   # The Nextcloud app password ("sba tasks"): root-only on disk, handed
   # to the unit by LoadCredential.
-  sops.secrets."sba/caldav_password" = { };
+  sops.secrets = { "sba/caldav_password" = { }; }
+    // lib.genAttrs (map officeSecret officeAccounts) (_: {
+      restartUnits = [ "sba-mcp.service" ];
+    });
 
   systemd.services.sba-mcp = {
     description = "Second Brain Assistant: the vault for every agent (MCP)";
@@ -135,7 +154,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
         RuntimeDirectory = "sba/mcp";
         RuntimeDirectoryMode = "0750";
         UMask = "0007";
-        LoadCredential = [ "caldav-password:${config.sops.secrets."sba/caldav_password".path}" ];
+        LoadCredential = [ "caldav-password:${config.sops.secrets."sba/caldav_password".path}" ]
+          ++ map (account: "office-${account}:${config.sops.secrets.${officeSecret account}.path}") officeAccounts;
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;
@@ -166,6 +186,10 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
           "fc00::/7"
           "fe80::/10"
         ];
+      }
+      // lib.optionalAttrs (officeAccounts != [ ]) {
+        StateDirectory = officeState;
+        StateDirectoryMode = "0700";
       };
   };
 

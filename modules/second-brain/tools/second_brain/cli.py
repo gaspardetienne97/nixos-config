@@ -491,6 +491,77 @@ def task_main() -> None:
     run_cli(run)
 
 
+def calendar_main() -> None:
+    p = _Parser(prog="sba-calendar", description="Read the owner's calendars through sba-mcp.")
+    p.add_argument("--days", type=int, default=1, help="Number of days to include, from 1 to 14")
+    p.add_argument("--date", help="First date, YYYY-MM-DD (default: today)")
+    a = p.parse_args()
+
+    from . import mcp_local
+
+    run_cli(lambda: mcp_local.call(config().mcp_socket, "calendar_agenda", {"days": a.days, "date": a.date}))
+
+
+def mail_main() -> None:
+    p = _Parser(prog="sba-mail", description="Search, read, draft, or organize mail through Hermes's local socket.")
+    p.add_argument("--accounts", action="store_true", help="List the configured mailbox IDs")
+    p.add_argument("provider", nargs="?", help="Mailbox ID from --accounts")
+    sub = p.add_subparsers(dest="command")
+    search = sub.add_parser("search")
+    search.add_argument("query", nargs="?", default="")
+    search.add_argument("--limit", type=int, default=10)
+    read = sub.add_parser("read")
+    read.add_argument("message_id")
+    draft = sub.add_parser("draft")
+    recipient = draft.add_mutually_exclusive_group(required=True)
+    recipient.add_argument("--to", default="")
+    recipient.add_argument("--reply-to", help="Draft a reply to this message ID")
+    draft.add_argument("--subject", default="")
+    draft.add_argument("--text-file", required=True)
+    organize = sub.add_parser("organize")
+    organize.add_argument("message_id")
+    organize.add_argument("action", choices=["archive", "read", "unread", "label"])
+    organize.add_argument("--label", default="")
+    a = p.parse_args()
+    if not a.accounts and (not a.provider or not a.command):
+        p.error("specify a mailbox ID and operation, or use --accounts")
+
+    from . import mcp_local
+
+    def run() -> Any:
+        if a.accounts:
+            return {"accounts": mcp_local.call(config().mcp_socket, "mail_accounts", {})}
+        args = dict(vars(a))
+        args.pop("accounts")
+        command = args.pop("command")
+        if command == "draft":
+            args["body"] = _text(args.pop("text_file"))
+        result = mcp_local.call(config().mcp_socket, f"mail_{command}", args)
+        return {"messages": result} if command == "search" else result
+
+    run_cli(run)
+
+
+def source_main() -> None:
+    p = _Parser(prog="sba-source", description="Read publicly available HTML for research.")
+    p.add_argument("url")
+    url = p.parse_args().url
+
+    from . import article
+    from .common import fetch
+
+    def run() -> dict:
+        page = fetch(url, max_bytes=2 * 1024 * 1024)
+        if "text/html" not in page.content_type and "application/xhtml+xml" not in page.content_type:
+            raise ToolError("the source did not return HTML", code=INVALID)
+        result = article.extract_html(page.body, page.final_url, page.encoding, requested_url=url)
+        excerpt = result["text"][:16000]
+        return {"title": result["title"], "url": page.final_url, "text": excerpt,
+                "truncated": len(excerpt) < len(result["text"])}
+
+    run_cli(run)
+
+
 def lint_main() -> None:
     _Parser(prog="sba-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
 

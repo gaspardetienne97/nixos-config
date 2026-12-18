@@ -38,6 +38,16 @@
 
     mcp = {
       enable = lib.mkEnableOption "sba-mcp, the vault for every agent (Phase 2)";
+      calendarId = lib.mkOption {
+        type = lib.types.nullOr (lib.types.strMatching "[a-zA-Z0-9_-]+");
+        default = null;
+        description = "Nextcloud event calendar ID to read through Hermes's local socket.";
+      };
+      officeAccounts = lib.mkOption {
+        type = lib.types.listOf (lib.types.strMatching "(google|outlook|yahoo|outlook-[a-z0-9]+(-[a-z0-9]+)*)");
+        default = [ ];
+        description = "Hermes-only Google, Outlook, and Yahoo accounts.";
+      };
       ollamaSocket = lib.mkOption {
         type = lib.types.str;
         default = "/run/sba/embed.sock";

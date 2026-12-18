@@ -19,16 +19,23 @@ The `aud` claim is the client ID, not the server URL (checked in the Phase 2 spi
 
 ## Claude apps (phone, desktop, web)
 
-claude.ai → Settings → Connectors → Add custom connector:
+claude.ai → Customize → Connectors → Add → Custom → Web:
 - Name `sba`, URL `https://sba.gaspardetienne.com/mcp`.
-- Advanced settings: client ID `sba`, the secret.
-- Connect → Authentik shows a consent page (Claude asks for one) → done. The
-  connector syncs to the phone and desktop apps on the same account.
+- For sign-in, choose OAuth and **Use your own OAuth client**. Enter client ID
+  `sba` and the current client secret from **Sba OAuth2** in Authentik.
+- Choose **Connect** and approve the Authentik consent page. The connector syncs
+  to the phone and desktop apps on the same account.
 
 Use your personal account (Firefox on the Mac), never a work organization.
 
 Work Claude account (company workspace, Chrome on the work Mac): the same, with client
 ID `sba-work-web` and its secret. A workspace may only let admins add connectors.
+
+If Claude reports that the sign-in service turned down the request after consent,
+check Authentik's token exchange logs. `Invalid client secret` means the saved
+connector needs the current secret for its client ID. Authentik may show a
+redacted placeholder in its editor. An authorized Authentik admin can retrieve
+the existing secret through the provider API without rotating it.
 
 ## ChatGPT (phone, web)
 

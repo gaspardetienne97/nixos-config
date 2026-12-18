@@ -5,9 +5,10 @@ work clients see or complete."""
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo
 
 import icalendar
 
@@ -124,18 +125,86 @@ def complete(store: Store, uid: str, scope: str, note: str | None = None) -> dic
     raise ToolError(f"no such task: {uid}", code=INVALID)
 
 
+def caldav_client(cfg: Config, *, timeout: int = 30):
+    import caldav  # heavy; only the server needs it
+
+    if not (cfg.caldav_url and cfg.caldav_password_file):
+        raise ToolError("Nextcloud CalDAV is not configured on this server")
+    return caldav.DAVClient(
+        url=cfg.caldav_url, username=cfg.caldav_user,
+        password=cfg.caldav_password_file.read_text().strip(), timeout=timeout,
+    )  # fmt: skip
+
+
+def _nextcloud_events(cfg: Config, start: datetime, end: datetime) -> list[icalendar.Event]:
+    with caldav_client(cfg, timeout=8) as client:
+        for calendar in client.get_principal().get_calendars():
+            if unquote(str(calendar.url)).rstrip("/").endswith(f"/{cfg.calendar_id}"):
+                return [result.component for result in calendar.search(event=True, start=start, end=end, expand=True)]
+    raise ToolError("Hermes's Nextcloud calendar could not be found")
+
+
+def calendar_agenda(cfg: Config, days: int, on: str | None = None, accounts=None) -> dict[str, Any]:
+    """Read the configured event calendars over a bounded range of local dates."""
+    if not (cfg.calendar_id or accounts):
+        raise ToolError("Hermes's calendar is not configured")
+    if type(days) is not int or not 1 <= days <= 14:
+        raise ToolError("days must be between 1 and 14", code=INVALID)
+    tz = ZoneInfo(cfg.calendar_timezone)
+    try:
+        first = date.fromisoformat(on) if on is not None else datetime.now(tz).date()
+        last = first + timedelta(days=days)
+    except (ValueError, OverflowError):
+        raise ToolError("date must be a valid YYYY-MM-DD", code=INVALID) from None
+
+    start, end = (datetime.combine(day, time.min, tz) for day in (first, last))
+
+    def local(value: date) -> str:
+        if isinstance(value, datetime):
+            aware = value if value.tzinfo is not None else value.replace(tzinfo=tz)
+            return aware.astimezone(tz).isoformat()
+        return value.isoformat()
+
+    def view(source: str, event: icalendar.Event) -> dict[str, Any]:
+        return {
+            "source": source,
+            "title": str(event.get("summary", "")).strip() or "(untitled event)",
+            "start": local(event.start),
+            "end": local(event.end),
+            "all_day": not isinstance(event.start, datetime),
+        }
+
+    events, unavailable = [], []
+
+    def add_source(name, read):
+        try:
+            source_events = [
+                view(name, event) for event in read()
+                if str(event.get("status", "")).upper() != "CANCELLED"
+            ]
+        except Exception:
+            # Provider errors can include the private subscription URL.
+            unavailable.append(name)
+        else:
+            events.extend(source_events)
+
+    if cfg.calendar_id:
+        add_source("Nextcloud", lambda: _nextcloud_events(cfg, start, end))
+    for account_id, account in (accounts or {}).items():
+        name = {"google": "Google", "outlook": "Outlook"}.get(account_id, account_id)
+        add_source(name, lambda: account.calendar_events(start, end))
+    return {
+        "timezone": tz.key,
+        "events": sorted(events, key=lambda event: event["start"]),
+        "unavailable": unavailable,
+    }
+
+
 class CalDAVStore:
     """The one Nextcloud task list, created (VTODO only) on first use."""
 
     def __init__(self, cfg: Config):
-        import caldav  # heavy; only the server needs it
-
-        if not (cfg.caldav_url and cfg.caldav_password_file):
-            raise ToolError("tasks are not configured on this server")
-        self._client = caldav.DAVClient(
-            url=cfg.caldav_url, username=cfg.caldav_user,
-            password=cfg.caldav_password_file.read_text().strip(), timeout=30,
-        )  # fmt: skip
+        self._client = caldav_client(cfg)
         principal = self._client.get_principal()
         for c in principal.get_calendars():
             if unquote(str(c.url)).rstrip("/").endswith(f"/{cfg.task_list}"):

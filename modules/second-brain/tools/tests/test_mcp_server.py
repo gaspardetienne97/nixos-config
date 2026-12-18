@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import jwt
@@ -35,6 +36,20 @@ async def test_tools_and_a_write(cfg):
         assert not r.is_error, text_of(r)
         assert r.structured_content["commit"]
         assert "Bar Mercurio" in vault.current(cfg, "30-Resources/Lists/Date places.md")
+
+
+async def test_office_tools_stay_on_the_local_socket(cfg, tmp_path):
+    cfg = replace(cfg, calendar_id="personal", office_credentials=(
+        ("outlook", tmp_path / "outlook"), ("outlook-hotmail", tmp_path / "hotmail"),
+    ))
+    office = {"calendar_agenda", "mail_accounts", "mail_search", "mail_read", "mail_draft", "mail_organize"}
+    async with Client(mcp_server.build(cfg, local=True)) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS | office
+        result = await client.call_tool("mail_accounts", {})
+        assert result.structured_content["result"] == ["outlook", "outlook-hotmail"]
+    public = mcp_server.build(cfg, local=False, issuer="https://auth.test", public_url="https://mcp.test/mcp")
+    async with Client(public) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS
 
 
 async def test_errors_reach_the_client_with_their_message(cfg):

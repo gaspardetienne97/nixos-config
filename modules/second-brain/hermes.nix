@@ -77,6 +77,46 @@ in
           default = "gpt-6-luna";
         };
 
+        web.search_backend = "openai-native";
+
+        # Remote MCP servers for deal lookups, no account needed. Lookup tools
+        # only (an allowlist): neither marks its tools read-only, and PriceWin
+        # also offers booking, cancellation and usage tracking, which Hermes
+        # never needs. Ongoing watches live in changedetection.io.
+        mcp_servers = {
+          brickfact = {
+            url = "https://mcp.brickfact.com/mcp";
+            tools.include = [
+              "search_sets"
+              "get_set_details"
+              "get_set_offers"
+              "compare_sets"
+              "get_price_history"
+              "get_retail_price_history"
+              "list_themes"
+              "assess_deal"
+              "find_alternatives"
+              "get_app_handoff"
+            ];
+          };
+          pricewin = {
+            url = "https://mcp.price.win/mcp";
+            tools.include = [
+              "get_flight_fare_calendar"
+              "get_flight_price_insight"
+              "search_flights_live"
+              "poll_flight_results"
+              "search_hotels_live"
+              "poll_search_results"
+              "get_hotel_detail"
+              "get_ota_hotel_detail"
+              "get_hotel_info"
+              "compare_hotel_link"
+              "get_cancellation_policy"
+            ];
+          };
+        };
+
         unauthorized_dm_behavior = "ignore";
 
         approvals = {
@@ -276,7 +316,10 @@ in
     systemd.services.hermes-agent.serviceConfig = sandbox // {
       # sba-mcp runs as the same user: its credentials (the Nextcloud app
       # password) are 0500 and its own, but hide them from the agent anyway.
-      InaccessiblePaths = sandbox.InaccessiblePaths ++ [ "-/run/credentials/sba-mcp.service" ];
+      InaccessiblePaths = sandbox.InaccessiblePaths ++ [
+        "-/run/credentials/sba-mcp.service"
+        "-/var/lib/sba-office"
+      ];
       ReadOnlyPaths = [
         "${hermesHome}/config.yaml"
         "${hermesHome}/.env"

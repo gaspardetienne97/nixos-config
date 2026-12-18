@@ -63,7 +63,11 @@ class Config:
     task_list: str = "agent-inbox"
     ollama_socket: Path | None = None
     embed_model: str = "nomic-embed-text"
-    mcp_socket: Path | None = None  # sba-mcp's local socket (Hermes's way to tasks)
+    mcp_socket: Path | None = None
+    calendar_id: str = ""
+    calendar_timezone: str = "UTC"
+    office_credentials: tuple[tuple[str, Path], ...] = ()
+    office_state: Path | None = None
 
     @property
     def git_dir(self) -> Path:
@@ -113,6 +117,13 @@ def config() -> Config:
         ollama_socket=_path_env("SB_OLLAMA_SOCKET"),
         embed_model=env("SB_EMBED_MODEL", "nomic-embed-text"),
         mcp_socket=_path_env("SB_MCP_SOCKET"),
+        calendar_id=env("SB_CALENDAR_ID", ""),
+        calendar_timezone=env("SB_CALENDAR_TIMEZONE", "UTC"),
+        office_credentials=tuple(
+            (name, path) for name in env("SB_OFFICE_ACCOUNTS", "google outlook yahoo").split()
+            if (path := _path_env(f"SB_OFFICE_{name.upper().replace('-', '_')}_FILE")) is not None
+        ),
+        office_state=_path_env("SB_OFFICE_STATE"),
     )
 
 
