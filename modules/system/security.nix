@@ -370,7 +370,14 @@
       };
     };
 
-    # Comprehensive Audit Logging
+    # Comprehensive Audit Logging. auditd takes the records into
+    # /var/log/audit/audit.log (rotated below); without a daemon the kernel
+    # prints every one to its ring buffer, drowning out boot messages.
+    security.auditd.enable = lib.mkIf config.modules.security.auditLogging true;
+
+    # The "auid>=1000" rules also say auid!=unset: a service started by systemd
+    # has no login uid, stored as 4294967295, which is >= 1000 too, so without
+    # it every system service's deletes were logged as the user's.
     security.audit = lib.mkIf config.modules.security.auditLogging {
       enable = true;
       rules = [
@@ -412,17 +419,17 @@
         "-w /var/log/btmp -p wa -k session"
 
         # Monitor file permission changes
-        "-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>=1000 -k perm_mod"
-        "-a always,exit -F arch=b64 -S chown,fchown,fchownat,lchown -F auid>=1000 -k perm_mod"
-        "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -k perm_mod"
+        "-a always,exit -F arch=b64 -S chmod,fchmod,fchmodat -F auid>=1000 -F auid!=unset -k perm_mod"
+        "-a always,exit -F arch=b64 -S chown,fchown,fchownat,lchown -F auid>=1000 -F auid!=unset -k perm_mod"
+        "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"
 
         # Monitor file access
-        "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -k access"
-        "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -k access"
+        "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset -k access"
+        "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset -k access"
 
         # Monitor privileged commands (NixOS uses different paths)
-        # "-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -k privileged"
-        # "-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -k privileged"
+        # "-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset -k privileged"
+        # "-a always,exit -F path=/usr/bin/su -F perm=x -F auid>=1000 -F auid!=unset -k privileged"
 
         # Monitor system administration (sudo logs go to journald on NixOS)
         # "-w /var/log/sudo.log -p wa -k actions"
@@ -433,11 +440,11 @@
         # "-w /sbin/halt -p x -k power"
 
         # Monitor mount operations
-        "-a always,exit -F arch=b64 -S mount -F auid>=1000 -k mounts"
-        "-a always,exit -F arch=b64 -S umount2 -F auid>=1000 -k mounts"
+        "-a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=unset -k mounts"
+        "-a always,exit -F arch=b64 -S umount2 -F auid>=1000 -F auid!=unset -k mounts"
 
         # Monitor file deletion
-        "-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat -F auid>=1000 -k delete"
+        "-a always,exit -F arch=b64 -S unlink,unlinkat,rename,renameat -F auid>=1000 -F auid!=unset -k delete"
 
         # Make the configuration immutable (disabled for troubleshooting)
         # "-e 2"
