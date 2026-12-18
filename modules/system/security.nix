@@ -535,17 +535,34 @@
       audit # Linux audit framework and daemon
     ];
 
-    # Automatic Security Updates
-    system.autoUpgrade = {
-      enable = true;
-      dates = "04:00";
-      flags = [
-        "--update-input"
-        "nixpkgs"
-        "--commit-lock-file"
-      ];
-      randomizedDelaySec = "45min";
-    };
+    # Automatic Security Updates — off since 2026-12-05.
+    #
+    # Four reasons it could not work as written:
+    #   1. The unit runs as root against /home/gaspard/nixos-config, and
+    #      libgit2 refuses a repo owned by another user ("repository path
+    #      '/home/gaspard/nixos-config' is not owned by current user"). Every
+    #      run had been failing on this.
+    #   2. --commit-lock-file would have root write root-owned git objects
+    #      into a user-owned repo.
+    #   3. A flake ref to a local git repo picks up the working tree, so an
+    #      unattended run deploys uncommitted work-in-progress at 04:00.
+    #   4. --update-input is a deprecated alias for `nix flake update`.
+    # And the deeper problem: this config carries vendored hashes that rot on
+    # every nixpkgs bump (caddy's Go vendor hash; the Codex dmg, before it was
+    # dropped) plus modules that break on dependency API changes. The 2026-11
+    # bump needed six manual fixes across eval, build and runtime, so an
+    # unattended bump cannot be expected to land unassisted.
+    #
+    # Upgrades are deliberate instead: `nix flake update` then `nhs`. To
+    # re-enable safely, push main and point it at the remote so that only
+    # committed, reviewed config can be deployed:
+    #   system.autoUpgrade = {
+    #     enable = true;
+    #     flake = "github:gaspardetienne97/nixos-config";
+    #     dates = "04:00";
+    #     randomizedDelaySec = "45min";
+    #   };
+    system.autoUpgrade.enable = false;
 
     # Security-focused services
     services = {
@@ -617,11 +634,12 @@
         "vsyscall=none"
         "debugfs=off"
         "oops=panic"
-        "module.sig_enforce=1"
-        # TODO: revisit lockdown=confidentiality — currently breaks audit-rules-nixos.service
-        # because confidentiality mode blocks audit reconfiguration at runtime (auditctl -b fails).
-        # integrity mode still provides module signing, kexec, and kernel code protection.
-        "lockdown=integrity"
+        # No module.sig_enforce=1 / lockdown=integrity: nixpkgs' kernels (6.18.64+) sign
+        # modules with per-build keys that only reach the kernel image through
+        # `boot.kernelPackages.rebuildImage` (see nixos/tests/kernel-module-verification.nix).
+        # With the stock image both reject every module, dm_crypt and nvme included: no boot.
+        # They were inert before (6.18.33 had no module signing). Re-enable together with a
+        # re-imaged kernel that carries the certificates (NVIDIA's included).
         "mce=0"
         "page_alloc.shuffle=1"
         "rng_core.default_quality=500"
