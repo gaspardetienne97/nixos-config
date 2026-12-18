@@ -423,9 +423,15 @@
         "-a always,exit -F arch=b64 -S chown,fchown,fchownat,lchown -F auid>=1000 -F auid!=unset -k perm_mod"
         "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"
 
-        # Monitor file access
-        "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset -k access"
-        "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset -k access"
+      ]
+      # Refused opens, only where they mean something: everywhere, the desktop
+      # apps (Orca IDE alone: ~2,400 a minute) probe paths they may not open.
+      ++ lib.concatMap
+        (dir: map
+          (err: "-a always,exit -F arch=b64 -S creat,open,openat,truncate,ftruncate -F exit=-${err} -F dir=${dir} -F auid>=1000 -F auid!=unset -k access")
+          [ "EACCES" "EPERM" ])
+        [ "/etc" "/root" "/boot" "/run/secrets.d" "/var/lib" "/var/log" ]
+      ++ [
 
         # Monitor privileged commands (NixOS uses different paths)
         # "-a always,exit -F path=/usr/bin/sudo -F perm=x -F auid>=1000 -F auid!=unset -k privileged"
