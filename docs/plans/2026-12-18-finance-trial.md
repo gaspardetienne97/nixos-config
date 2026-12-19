@@ -85,5 +85,12 @@ Left over: the trial's `finance-firefly`, `finance-firefly-import`,
 trial's data directories (`/var/lib/finance-trial`, `/var/lib/firefly-iii`,
 `/var/lib/private/actual`).
 
+- **Plaid:** keys in Sure's Settings → Providers (Production). OAuth banks
+  (Chase) need `https://finance.<domain>/accounts` under Allowed redirect URIs
+  in the Plaid dashboard (Sure sends `accounts_url`); without it Link fails
+  with "We couldn't open Plaid right now" and the log says `INVALID_FIELD -
+  OAuth redirect URI must be configured`. Webhooks reach `/webhooks/plaid`
+  directly (no forward auth); nothing to configure.
+
 Next: Hermes access (`finance_*` tools in sba-mcp through a Sure API key,
 personal only), and Plaid once approved.
