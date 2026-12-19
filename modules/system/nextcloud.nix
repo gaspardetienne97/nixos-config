@@ -162,7 +162,7 @@ in
       requires = [ "nextcloud-setup.service" ];
       serviceConfig = {
         User = "nextcloud";
-        ExecStart = "${occ} background-job:worker -t 60 'OC\\TaskProcessing\\SynchronousBackgroundJob'";
+        ExecStart = "${occ} background-job:worker -t 60 'OC\\\\TaskProcessing\\\\SynchronousBackgroundJob'";
         Restart = "always";
         RestartSec = 5;
       };
