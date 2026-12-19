@@ -153,6 +153,23 @@ let
       ];
     };
   }
+  # client_secret is !Env SURE_OIDC_SECRET, from sops sure/oidc_secret
+  # through sure.nix's authentik-sure.env.
+  // lib.optionalAttrs (config.modules.sure.enable or false) {
+    sure = {
+      appName = "Sure";
+      # omniauth's openid_connect strategy (Sure's config/auth.yml).
+      redirectUris = [ "${url services.sure}/auth/openid_connect/callback" ];
+      clientId = "sure";
+      clientSecretEnv = "SURE_OIDC_SECRET";
+      # Sure signs in or links an account only for a verified email.
+      emailVerified = true;
+      grantTypes = [
+        "authorization_code"
+        "refresh_token"
+      ];
+    };
+  }
   // lib.optionalAttrs (config.modules.secondBrain.enable && config.modules.secondBrain.mcp.enable) (
     let
       # MCP clients sign in through these. The apps call back to their own
@@ -499,6 +516,20 @@ let
         description: "OAuth2 Groups Scope - includes group membership in token"
         expression: |
           return {"groups": [g.name for g in request.user.ak_groups.all()]}
+    # authentik's default email mapping says email_verified: False; apps that
+    # only accept verified emails (Sure) get this one instead. Every account
+    # here is made by the admin, so the address is known good.
+    - model: authentik_providers_oauth2.scopemapping
+      state: present
+      id: scope-email-verified
+      identifiers:
+        name: Email (verified)
+      attrs:
+        name: Email (verified)
+        scope_name: email
+        description: "Email address, marked verified"
+        expression: |
+          return {"email": request.user.email, "email_verified": True}
   '';
 
   mkOauth2Provider =
@@ -540,7 +571,7 @@ let
           # Public clients (PKCE, no secret), e.g. Grimmory; default confidential.
           ${lib.optionalString (p ? clientType) "client_type: ${p.clientType}"}
           property_mappings:
-            - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-email"]]
+            ${if p.emailVerified or false then "- !KeyOf scope-email-verified" else "- !Find [authentik_providers_oauth2.scopemapping, [managed, \"goauthentik.io/providers/oauth2/scope-email\"]]"}
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-openid"]]
             - !Find [authentik_providers_oauth2.scopemapping, [managed, "goauthentik.io/providers/oauth2/scope-profile"]]
             - !KeyOf scope-groups

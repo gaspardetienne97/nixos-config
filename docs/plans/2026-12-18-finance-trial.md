@@ -1,6 +1,8 @@
 # Finance app trial: Firefly III vs Actual Budget vs Sure
 
-Date: 2026-12-18. Status: trial deployed; decision due ~2027-01-02.
+Date: 2026-12-18. Status: ended early 2026-12-19, **Sure chosen** (free US bank
+sync through Plaid's Trial plan, best investments view). Built as
+`modules/system/sure.nix`; see "Outcome" below.
 
 ## Why a trial
 
@@ -56,3 +58,32 @@ transactions and add one test transaction through each app's API.
 Delete the two losers' data (`/var/lib/firefly-iii`, `/var/lib/actual`,
 `/var/lib/finance-trial`), remove this module and `firefly.nix` if unused,
 write the winner's design doc.
+
+## Outcome (2026-12-19)
+
+The owner picked Sure without running the full trial. `finance-trial.nix` is
+gone; `modules/system/sure.nix` serves Sure at `finance.<domain>`:
+
+- **Sign-in:** Sure's own OpenID Connect against Authentik (`sure-oidc`,
+  confidential client, PKCE), so the mobile app and API keys work without
+  forward auth. Local passwords are off except a super-admin break-glass.
+  Caddy redirects `/registration` to the sign-in page (a fresh install sends
+  visitors there, and the open form would let anyone make an account).
+- **Verified email:** authentik's default email scope says
+  `email_verified: False` and Sure refuses that; providers with
+  `emailVerified = true` get the "Email (verified)" mapping instead.
+- **Secrets:** generated once on the server (`/var/lib/sure/secrets`, in
+  restic); Authentik gets the client secret from `/run/sure/authentik.env`.
+  No sops, since the agent cannot edit the secrets file.
+- **Backups:** `sure-db-dump` (pg_dump from the container) runs before both
+  restic jobs; `/var/lib/sure` is backed up without the live Postgres directory.
+- **Alerts:** the containers, `sure-prepare` and `sure-db-dump` on Telegram.
+- `firefly.nix` stays (disabled): `secrets.nix` still reads its option.
+
+Left over: the trial's `finance-firefly`, `finance-firefly-import`,
+`finance-actual` and `finance-sure` DNS records (Cloudflare dashboard), and the
+trial's data directories (`/var/lib/finance-trial`, `/var/lib/firefly-iii`,
+`/var/lib/private/actual`).
+
+Next: Hermes access (`finance_*` tools in sba-mcp through a Sure API key,
+personal only), and Plaid once approved.
