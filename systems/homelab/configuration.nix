@@ -22,6 +22,7 @@
     ../../modules/system/monitoring-dashboards.nix
     ../../modules/system/backup.nix
     ../../modules/system/firefly.nix
+    ../../modules/system/sure.nix
     ../../modules/system/ollama.nix
     ../../modules/system/nvidia.nix
     ../../modules/system/authentik.nix
@@ -53,6 +54,8 @@
       monitoring.enable = true;
       backup.enable = true;
       #firefly.enable = true;
+      # Personal finance at finance.<domain> (Sure; chosen over Firefly III and Actual 2026-12-19).
+      sure.enable = true;
       ollama.enable = true;
       changedetection.enable = true;
       # Documents: docs.<domain>, OCR, local AI tagging, the assistant's docs_* tools.
