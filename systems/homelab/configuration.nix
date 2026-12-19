@@ -55,7 +55,10 @@
       backup.enable = true;
       #firefly.enable = true;
       # Personal finance at finance.<domain> (Sure; chosen over Firefly III and Actual 2026-12-19).
-      sure.enable = true;
+      sure = {
+        enable = true;
+        chat = "chatgpt";
+      };
       ollama.enable = true;
       changedetection.enable = true;
       # Documents: docs.<domain>, OCR, local AI tagging, the assistant's docs_* tools.
