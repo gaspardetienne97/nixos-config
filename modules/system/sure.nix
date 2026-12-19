@@ -32,13 +32,11 @@ let
   ollamaProxyPort = 11436;
   # hermes-local is made by the Second Brain's fallback (fallback.nix).
   ai = (config.modules.ollama.enable or false) && (config.modules.secondBrain.enable or false);
-  # Sure's chat on the owner's ChatGPT plan through LiteLLM (its chatgpt/
-  # provider, signed in once with sure-chatgpt-login), hermes-local as fallback.
+  # Sure's chat on the owner's ChatGPT plan through the LLM gateway
+  # (llm-gateway.nix: LiteLLM, hermes-local as its fallback).
   chatgpt = ai && cfg.chat == "chatgpt";
-  litellmPort = 4010;
-  chatgptModel = "gpt-6-luna"; # same as Hermes (hermes.nix)
-  chatgptTokenDir = "/var/lib/litellm/chatgpt";
-  aiUpstream = if chatgpt then litellmPort else config.services.ollama.port;
+  llmGateway = config.modules.llmGateway;
+  aiUpstream = if chatgpt then llmGateway.port else config.services.ollama.port;
   tag = "2026.12.9";
 
   sureImage = pkgs.dockerTools.pullImage {
@@ -106,9 +104,9 @@ let
     ASSISTANT_MAX_TOOL_CALL_ITERATIONS = "2";
   }
   // lib.optionalAttrs chatgpt {
-    # LiteLLM's model name; OPENAI_ACCESS_TOKEN (its master key) is in sure.env.
+    # The gateway's model; OPENAI_ACCESS_TOKEN (its master key) is in sure.env.
     # The window stays within hermes-local's 64K so the fallback still fits.
-    OPENAI_MODEL = "sure-chat";
+    OPENAI_MODEL = "chatgpt";
     LLM_CONTEXT_WINDOW = "32768";
     ASSISTANT_MAX_TOOL_CALL_ITERATIONS = "5";
   };
@@ -173,6 +171,10 @@ in
         assertion = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
         message = "The Sure container image hashes are pinned for x86_64-linux.";
       }
+      {
+        assertion = cfg.chat != "chatgpt" || (ai && llmGateway.enable);
+        message = "modules.sure.chat = \"chatgpt\" needs modules.llmGateway and the local AI (Ollama, Second Brain).";
+      }
     ];
 
     homelab.services.sure = {
@@ -216,11 +218,11 @@ in
 
     # Authentik's half of the client secret (the blueprint pins !Env SURE_OIDC_SECRET).
     systemd.services = lib.mkMerge [
-      # LiteLLM reads its master key from /run/sure/litellm.env.
+      # sure-prepare hands the gateway's key to Sure.
       (lib.mkIf chatgpt {
-        litellm = {
-          wants = [ "sure-prepare.service" ];
-          after = [ "sure-prepare.service" ];
+        sure-prepare = {
+          requires = [ "llm-gateway-key.service" ];
+          after = [ "llm-gateway-key.service" ];
         };
       })
       (lib.genAttrs [ "authentik" "authentik-worker" "authentik-migrate" ] (_: {
@@ -281,10 +283,8 @@ in
               "$(cat $s/db-password)" "$(cat $s/secret-key-base)" "$(cat $s/oidc-secret)" "$(cat $s/mcp-token)" > /run/sure/sure.env
           ''
           + lib.optionalString chatgpt ''
-            # LiteLLM's master key: Sure's OpenAI token, so only Sure can use the plan.
-            make litellm-key 32
-            printf 'OPENAI_ACCESS_TOKEN=sk-%s\n' "$(cat $s/litellm-key)" >> /run/sure/sure.env
-            printf 'LITELLM_MASTER_KEY=sk-%s\n' "$(cat $s/litellm-key)" > /run/sure/litellm.env
+            # The LLM gateway's key is Sure's OpenAI token.
+            printf 'OPENAI_ACCESS_TOKEN=%s\n' "$(cat ${llmGateway.keyFile})" >> /run/sure/sure.env
           ''
           + ''
             printf 'SURE_OIDC_SECRET=%s\n' "$(cat $s/oidc-secret)" > /run/sure/authentik.env
@@ -402,68 +402,12 @@ in
       "sure-db-dump"
       "sure-sba-key"
       "sure-upkeep"
-    ]
-    ++ lib.optional chatgpt "litellm";
+    ];
 
     networking.firewall.interfaces.sure0 = {
       allowedUDPPorts = [ 53 ];
       allowedTCPPorts = [ 53 ] ++ lib.optional ai ollamaProxyPort;
     };
-
-    # LiteLLM between Sure and the owner's ChatGPT plan (loopback only; Sure
-    # reaches it through the Caddy listener below). Its master key is Sure's
-    # token. "sure-chat" is ChatGPT and falls back to hermes-local when the
-    # plan fails (signed out, rate limit, outage). The sign-in lives in
-    # chatgptTokenDir: made by sure-chatgpt-login, renewed by LiteLLM (refresh
-    # tokens are single-use, so it must stay writable and unshared).
-    services.litellm = lib.mkIf chatgpt {
-      enable = true;
-      host = "127.0.0.1";
-      port = litellmPort;
-      environmentFile = "/run/sure/litellm.env";
-      environment.CHATGPT_TOKEN_DIR = chatgptTokenDir;
-      settings = {
-        model_list = [
-          {
-            model_name = "sure-chat";
-            model_info.mode = "responses";
-            litellm_params.model = "chatgpt/${chatgptModel}";
-          }
-          {
-            model_name = "hermes-local";
-            litellm_params = {
-              model = "openai/hermes-local";
-              api_base = "http://127.0.0.1:${toString config.services.ollama.port}/v1";
-              api_key = "ollama-local";
-              timeout = 600;
-            };
-          }
-        ];
-        router_settings = {
-          fallbacks = [ { sure-chat = [ "hermes-local" ]; } ];
-          num_retries = 1;
-        };
-        litellm_settings = {
-          drop_params = true;
-          request_timeout = 600;
-        };
-        general_settings.master_key = "os.environ/LITELLM_MASTER_KEY";
-      };
-    };
-    # Run once as root (and again if LiteLLM logs "re-login required"): a
-    # device-code sign-in to ChatGPT as LiteLLM's own user, then a restart.
-    environment.systemPackages = lib.optional chatgpt (
-      pkgs.writeShellScriptBin "sure-chatgpt-login" ''
-        set -eu
-        ${pkgs.systemd}/bin/systemd-run --pty --wait --collect --quiet \
-          -p DynamicUser=yes -p User=litellm -p StateDirectory=litellm -p UMask=0077 \
-          -E CHATGPT_TOKEN_DIR=${chatgptTokenDir} \
-          ${pkgs.python3.withPackages (ps: [ ps.litellm ps.mcp ])}/bin/python -c \
-          'from litellm.llms.chatgpt.authenticator import Authenticator; Authenticator().get_access_token(); print("Signed in.")'
-        ${pkgs.systemd}/bin/systemctl restart litellm.service
-        echo "LiteLLM restarted with the new sign-in."
-      ''
-    );
 
     # Ollama for Sure's containers: only model listing and chat (no pull,
     # create, delete), and only from the sure0 subnet. It listens on every

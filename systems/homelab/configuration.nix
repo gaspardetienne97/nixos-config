@@ -23,6 +23,7 @@
     ../../modules/system/backup.nix
     ../../modules/system/firefly.nix
     ../../modules/system/sure.nix
+    ../../modules/system/llm-gateway.nix
     ../../modules/system/ollama.nix
     ../../modules/system/nvidia.nix
     ../../modules/system/authentik.nix
@@ -60,11 +61,15 @@
         chat = "chatgpt";
       };
       ollama.enable = true;
+      # LiteLLM to the ChatGPT plan for Sure, Paperless and Nextcloud Assistant
+      # (sign in once: sudo chatgpt-login).
+      llmGateway.enable = true;
       changedetection.enable = true;
-      # Documents: docs.<domain>, OCR, local AI tagging, the assistant's docs_* tools.
+      # Documents: docs.<domain>, OCR, AI tagging on ChatGPT (gateway), the assistant's docs_* tools.
       paperless = {
         enable = true;
         ownerUsername = "gaspardetienne97";
+        ai = "chatgpt";
       };
       # Alerts (Alertmanager, fail2ban bans, these units failing) on Telegram,
       # through the Second Brain Assistant's bot.
@@ -113,7 +118,10 @@
         # and this list decides who may join. Add friends as username = UUID.
         whitelist = { };
       };
-      nextcloud.enable = true;
+      nextcloud = {
+        enable = true;
+        assistant.enable = true;
+      };
       homepage.enable = true;
       nixarr.enable = true;
       grimmory.enable = true;

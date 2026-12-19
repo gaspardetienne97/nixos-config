@@ -26,6 +26,11 @@ let
   mountPoint = "/Paperless";
   findMount = ''${occ} files_external:list --output=json | jq -r '.[] | select(.mount_point == "${mountPoint}") | .mount_id' | head -n1'';
   languages = [ "eng" "fra" "spa" ];
+  gatewayKey = lib.mkIf (cfg.ai == "chatgpt") {
+    requires = [ "llm-gateway-key.service" ];
+    after = [ "llm-gateway-key.service" ];
+    serviceConfig.EnvironmentFile = [ "/run/llm-gateway/paperless.env" ];
+  };
 in
 {
   options.modules.paperless = {
@@ -38,6 +43,14 @@ in
         /Paperless folder is mounted for.
       '';
     };
+    # Which model tags documents: the local Ollama, or the owner's ChatGPT
+    # plan through the LLM gateway (llm-gateway.nix; falls back to Ollama).
+    # With "chatgpt" each document's text goes to OpenAI; the search index
+    # (embeddings) stays local either way.
+    ai = lib.mkOption {
+      type = lib.types.enum [ "ollama" "chatgpt" ];
+      default = "ollama";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -49,6 +62,10 @@ in
       {
         assertion = config.modules.nextcloud.enable or false;
         message = "modules.paperless takes phone scans through Nextcloud (modules.nextcloud).";
+      }
+      {
+        assertion = cfg.ai != "chatgpt" || (config.modules.llmGateway.enable or false);
+        message = "modules.paperless.ai = \"chatgpt\" needs modules.llmGateway.";
       }
     ];
 
@@ -139,18 +156,40 @@ in
         # Built-in AI on the local Ollama: qwen3.5:4b (also Hermes's fallback;
         # Ollama serves one request at a time) and the vault's embedder.
         PAPERLESS_AI_ENABLED = true;
-        PAPERLESS_AI_LLM_BACKEND = "ollama";
-        PAPERLESS_AI_LLM_ENDPOINT = "http://127.0.0.1:${toString config.services.ollama.port}";
         PAPERLESS_AI_LLM_ALLOW_INTERNAL_ENDPOINTS = true;
-        PAPERLESS_AI_LLM_MODEL = "qwen3.5:4b";
         PAPERLESS_AI_LLM_EMBEDDING_BACKEND = "ollama";
         PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT = "http://127.0.0.1:${toString config.services.ollama.port}";
         PAPERLESS_AI_LLM_EMBEDDING_MODEL = "nomic-embed-text";
-        PAPERLESS_AI_LLM_CONTEXT_SIZE = 16384;
-        # The P2000 reads a 16K prompt in well over the default 120 s.
+        # The P2000 reads a 16K prompt in well over the default 120 s (and
+        # the gateway may fall back to it).
         PAPERLESS_AI_LLM_REQUEST_TIMEOUT = 600;
-      };
+      }
+      // (
+        if cfg.ai == "chatgpt" then
+          {
+            # The gateway's key comes from /run/llm-gateway/paperless.env.
+            # Context stays within hermes-local's 64K for the fallback.
+            PAPERLESS_AI_LLM_BACKEND = "openai-like";
+            PAPERLESS_AI_LLM_ENDPOINT = "http://127.0.0.1:${toString config.modules.llmGateway.port}/v1";
+            PAPERLESS_AI_LLM_MODEL = "chatgpt";
+            PAPERLESS_AI_LLM_CONTEXT_SIZE = 32768;
+          }
+        else
+          {
+            PAPERLESS_AI_LLM_BACKEND = "ollama";
+            PAPERLESS_AI_LLM_ENDPOINT = "http://127.0.0.1:${toString config.services.ollama.port}";
+            PAPERLESS_AI_LLM_MODEL = "qwen3.5:4b";
+            PAPERLESS_AI_LLM_CONTEXT_SIZE = 16384;
+          }
+      );
     };
+    # The gateway's key for the ChatGPT tagger (PAPERLESS_AI_LLM_API_KEY).
+    modules.llmGateway.envFiles = lib.mkIf (cfg.ai == "chatgpt") { paperless = "PAPERLESS_AI_LLM_API_KEY"; };
+    systemd.services.paperless-consumer = gatewayKey;
+    systemd.services.paperless-scheduler = gatewayKey;
+    systemd.services.paperless-task-queue = gatewayKey;
+    systemd.services.paperless-web = gatewayKey;
+
     # Gotenberg's default 3000 is the personal website's.
     services.gotenberg.port = 3091;
 

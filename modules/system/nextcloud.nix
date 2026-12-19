@@ -20,6 +20,17 @@ let
   host = "${cfg.subdomain}.${config.homelab.domain}";
   authentikHost = "auth.${config.homelab.domain}";
   occ = lib.getExe config.services.nextcloud.occ;
+  # Nextcloud Assistant on the owner's ChatGPT plan, through the LLM gateway
+  # (llm-gateway.nix). Assistant is not in nixpkgs: the release tarball, pinned.
+  assistantApp = pkgs.fetchNextcloudApp {
+    appName = "assistant";
+    appVersion = "4.3.0"; # Nextcloud 35-36
+    url = "https://github.com/nextcloud-releases/assistant/releases/download/v4.3.0/assistant-v4.3.0.tar.gz";
+    hash = "sha256-VDVdJSPnDooG9f0/FqEGgASF9BBhrRmQzFp5uiZrbcQ=";
+    license = "agpl3Plus";
+    unpack = true;
+  };
+  gateway = config.modules.llmGateway;
 in
 {
   options.modules.nextcloud = {
@@ -38,6 +49,9 @@ in
       default = [ "homelab-admin" ];
       description = "Authentik groups allowed to sign in.";
     };
+    # Nextcloud Assistant (summaries, writing help, chat) on the owner's
+    # ChatGPT plan; whatever a user sends it goes to OpenAI.
+    assistant.enable = lib.mkEnableOption "Nextcloud Assistant through the LLM gateway";
   };
 
   config = lib.mkIf cfg.enable {
@@ -64,6 +78,10 @@ in
           tasks
           user_oidc
           ;
+      }
+      // lib.optionalAttrs cfg.assistant.enable {
+        assistant = assistantApp;
+        inherit (config.services.nextcloud.package.packages.apps) integration_openai;
       };
 
       config = {
@@ -93,6 +111,62 @@ in
         inherit (cfg) port;
       }
     ];
+
+    assertions = [
+      {
+        assertion = !cfg.assistant.enable || gateway.enable;
+        message = "modules.nextcloud.assistant needs modules.llmGateway.";
+      }
+    ];
+
+    # The OpenAI connector's admin settings, pointed at the gateway (rewritten
+    # on every start). Only text: no images, speech or transcription, which
+    # the gateway does not serve. Its HTTP client allows loopback for any
+    # non-OpenAI URL, so allow_local_remote_servers stays off.
+    systemd.services.nextcloud-assistant-config = lib.mkIf cfg.assistant.enable {
+      description = "Point Nextcloud's OpenAI connector at the LLM gateway";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "nextcloud-setup.service"
+        "llm-gateway-key.service"
+      ];
+      requires = [
+        "nextcloud-setup.service"
+        "llm-gateway-key.service"
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        User = "nextcloud";
+        LoadCredential = [ "key:${gateway.keyFile}" ];
+      };
+      script = ''
+        set_() { ${occ} config:app:set integration_openai "$@" >/dev/null; }
+        set_ url --value='http://127.0.0.1:${toString gateway.port}/v1'
+        set_ api_key --lazy --sensitive --value="$(cat "$CREDENTIALS_DIRECTORY/key")"
+        set_ service_name --lazy --value='ChatGPT (homelab)'
+        set_ default_completion_model_id --lazy --value=chatgpt
+        set_ request_timeout --lazy --value=600
+        for k in t2i_provider_enabled stt_provider_enabled tts_provider_enabled multimodal_image_enabled; do
+          set_ "$k" --value=0
+        done
+        echo "integration_openai points at the LLM gateway"
+      '';
+    };
+
+    # Runs Assistant tasks as they come instead of on the 5-minute cron.
+    systemd.services.nextcloud-ai-worker = lib.mkIf cfg.assistant.enable {
+      description = "Nextcloud AI task worker";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "nextcloud-assistant-config.service" ];
+      requires = [ "nextcloud-setup.service" ];
+      serviceConfig = {
+        User = "nextcloud";
+        ExecStart = "${occ} background-job:worker -t 60 'OC\\TaskProcessing\\SynchronousBackgroundJob'";
+        Restart = "always";
+        RestartSec = 5;
+      };
+    };
 
     # Declare the Authentik login provider (idempotent upsert on every start).
     systemd.services.nextcloud-oidc-provider = {
