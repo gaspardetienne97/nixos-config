@@ -105,10 +105,6 @@
               ${lib.optionalString (svc.auth == "forward") "import auth_authentik"}
               reverse_proxy localhost:${toString svc.port} {
                 import ${if svc.preserveHost then "preserve_host" else "proxy_headers"}
-                ${lib.optionalString svc.websockets ''
-                  header_up Upgrade {>Upgrade}
-                  header_up Connection {>Connection}
-                ''}
               }
               ${lib.optionalString (svc.nativeAuthPaths != [ ]) "}"}
               ${svc.extraCaddyConfig}

@@ -53,7 +53,10 @@
           websockets = lib.mkOption {
             type = lib.types.bool;
             default = false;
-            description = "Add Upgrade/Connection header_up lines to the Caddy proxy block.";
+            # The hand-set header_up Upgrade/Connection lines reached upstreams as
+            # literal "{>Connection}" and broke every upgrade (2026-12-19); Caddy
+            # proxies WebSockets on its own.
+            description = "Marks a service that uses WebSockets. Informational: Caddy proxies upgrades by itself.";
           };
           preserveHost = lib.mkOption {
             type = lib.types.bool;
