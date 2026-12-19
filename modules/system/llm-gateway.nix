@@ -114,6 +114,7 @@ in
         litellm_settings = {
           # Request, failure, fallback and latency metrics at /metrics/ (unauthenticated, loopback).
           callbacks = [ "prometheus" ];
+          require_auth_for_metrics_endpoint = false;
           drop_params = true;
           request_timeout = 600;
         };
