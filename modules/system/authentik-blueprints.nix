@@ -474,6 +474,61 @@ let
         identifiers:
           name: Torrents Proxy
     ''
+    ''
+      # The finance trial (finance-trial.nix, ended 2026-12-19; Sure stayed at
+      # finance.<domain>): its four forward-auth apps and proxy providers.
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: finance-firefly
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: finance-firefly-import
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: finance-actual
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: finance-sure
+      - model: authentik_providers_proxy.proxyprovider
+        state: absent
+        identifiers:
+          name: Firefly III (trial) Proxy
+      - model: authentik_providers_proxy.proxyprovider
+        state: absent
+        identifiers:
+          name: Firefly importer (trial) Proxy
+      - model: authentik_providers_proxy.proxyprovider
+        state: absent
+        identifiers:
+          name: Actual Budget (trial) Proxy
+      - model: authentik_providers_proxy.proxyprovider
+        state: absent
+        identifiers:
+          name: Sure (trial) Proxy
+    ''
+    ''
+      # vault-mcp / vault-mcp-work became sba / sba-work (2026-12-16 rename).
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: vault-mcp-oidc
+      - model: authentik_core.application
+        state: absent
+        identifiers:
+          slug: vault-mcp-work-oidc
+      - model: authentik_providers_oauth2.oauth2provider
+        state: absent
+        identifiers:
+          name: Vault-mcp OAuth2
+      - model: authentik_providers_oauth2.oauth2provider
+        state: absent
+        identifiers:
+          name: Vault-mcp-work OAuth2
+    ''
   ];
 
   groupsAppsEntries =
