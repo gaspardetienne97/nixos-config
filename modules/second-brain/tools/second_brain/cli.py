@@ -660,3 +660,46 @@ def watch_main() -> None:
         return mcp_local.call(sock, "watch_remove", {"uuid": a.uuid})
 
     run_cli(run)
+
+
+def money_main() -> None:
+    p = _Parser(prog="sba-money", description="The owner's money in Sure: balances, transactions, spending.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("overview", help="net worth, this month, every account's balance")
+    tx = sub.add_parser("transactions", help="transactions, newest first (amount < 0 is money out)")
+    tx.add_argument("query", nargs="?", default="")
+    tx.add_argument("--account")
+    tx.add_argument("--category")
+    tx.add_argument("--after", help="on or after YYYY-MM-DD")
+    tx.add_argument("--before", help="on or before YYYY-MM-DD")
+    tx.add_argument("--kind", choices=["expense", "income"])
+    tx.add_argument("--limit", type=int, default=20)
+    sp = sub.add_parser("spending", help="money spent between two dates, by category or merchant")
+    sp.add_argument("after", help="YYYY-MM-DD")
+    sp.add_argument("before", help="YYYY-MM-DD")
+    sp.add_argument("--by", choices=["category", "merchant"], default="category")
+    sp.add_argument("--account")
+    up = sub.add_parser("update", help="change a transaction's category, notes or name")
+    up.add_argument("id")
+    up.add_argument("--category")
+    up.add_argument("--notes")
+    up.add_argument("--name")
+    a = p.parse_args()
+
+    from . import mcp_local
+
+    def given(*keys: str) -> dict[str, Any]:
+        return {k: v for k in keys if (v := getattr(a, k)) is not None}
+
+    def run() -> Any:
+        sock = config().mcp_socket
+        if a.cmd == "overview":
+            return mcp_local.call(sock, "finance_overview", {})
+        if a.cmd == "transactions":
+            args = {"query": a.query, "limit": a.limit} | given("account", "category", "after", "before", "kind")
+            return mcp_local.call(sock, "finance_transactions", args)
+        if a.cmd == "spending":
+            return mcp_local.call(sock, "finance_spending", {"after": a.after, "before": a.before, "by": a.by} | given("account"))
+        return mcp_local.call(sock, "finance_update", {"id": a.id} | given("category", "notes", "name"))
+
+    run_cli(run)

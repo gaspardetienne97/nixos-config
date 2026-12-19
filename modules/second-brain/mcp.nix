@@ -25,6 +25,8 @@ let
   watching = (config.modules.changedetection.enable or false) && (config.modules.telegramAlerts.enable or false);
   # The owner's documents (modules/system/paperless.nix), as its `sba` user.
   documents = config.modules.paperless.enable or false;
+  # The owner's money (modules/system/sure.nix), with the API key sure-sba-key registers.
+  money = config.modules.sure.enable or false;
 
   # One Authentik provider per scope (authentik-blueprints.nix pins their
   # client ids). Each id is tied to its own issuer, so a token from one
@@ -76,6 +78,11 @@ let
     SB_PAPERLESS_URL = "http://127.0.0.1:${toString config.services.paperless.port}";
     SB_PAPERLESS_TOKEN_FILE = "%d/paperless-token";
     SB_PAPERLESS_LINK = "https://${config.services.paperless.domain}";
+  }
+  // lib.optionalAttrs money {
+    SB_SURE_URL = "http://${config.modules.sure.apiAddress}";
+    SB_SURE_KEY_FILE = "%d/sure-key";
+    SB_SURE_LINK = "https://${config.modules.sure.subdomain}.${config.homelab.domain}";
   }
   // lib.optionalAttrs (officeAccounts != [ ]) {
     SB_OFFICE_STATE = "/var/lib/${officeState}";
@@ -156,7 +163,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
       "network-online.target"
     ]
     ++ lib.optional watching "changedetection-io.service"
-    ++ lib.optional documents "paperless-setup.service";
+    ++ lib.optional documents "paperless-setup.service"
+    ++ lib.optional money "sure-prepare.service";
     requires = [ "sba-init.service" ];
     wants = [ "network-online.target" ];
     environment = env;
@@ -181,7 +189,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
             "alert-token:${config.sops.secrets."alerts/telegram_bot_token".path}"
             "alert-chat:${config.sops.secrets."alerts/telegram_chat_id".path}"
           ]
-          ++ lib.optional documents "paperless-token:${config.sops.secrets."sba/paperless_token".path}";
+          ++ lib.optional documents "paperless-token:${config.sops.secrets."sba/paperless_token".path}"
+          ++ lib.optional money "sure-key:/var/lib/sure/secrets/sba-api-key";
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;
@@ -197,11 +206,14 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
         # CGNAT/ULA ranges, so allowed explicitly). 127.0.0.1 is allowed for
         # Caddy's inbound connections (the filter applies both ways); the only
         # loopback service this code dials is changedetection.io (watches).
+        # Sure's web container (on its podman network) is the one private
+        # address allowed through, when finance is on.
         IPAddressAllow = [
           "127.0.0.1/32"
           "100.100.100.100/32"
           "fd7a:115c:a1e0::53/128"
-        ];
+        ]
+        ++ lib.optional money "${lib.head (lib.splitString ":" config.modules.sure.apiAddress)}/32";
         IPAddressDeny = [
           "::1/128"
           "10.0.0.0/8"

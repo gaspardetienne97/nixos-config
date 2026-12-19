@@ -23,6 +23,11 @@ let
   # The trial's directory (finance-trial.nix, 2026-12-18); moved here once.
   trialDir = "/var/lib/finance-trial";
   port = 3010;
+  # Fixed so sba-mcp, whose sandbox denies 10.0.0.0/8, can be allowed this one
+  # address (a podman port on 127.0.0.1 is DNATed here, so the sandbox would
+  # see this address anyway).
+  subnet = "10.89.1.0/24";
+  webAddress = "10.89.1.10";
   tag = "2026.12.9";
 
   sureImage = pkgs.dockerTools.pullImage {
@@ -73,6 +78,24 @@ let
     AUTH_JIT_MODE = "create_and_link";
   };
   volumes = [ "${stateDir}/storage:/rails/storage" ];
+  sbaKeyRuby = ''
+    key = STDIN.read.strip
+    abort "empty key" if key.empty?
+    owner = User.where(role: "super_admin").order(:created_at).first
+    if owner.nil?
+      puts "no super-admin yet: sign in to Sure once, then restart sure-sba-key"
+      exit 0
+    end
+    name = "Second Brain Assistant"
+    current = owner.api_keys.active.find_by(name: name)
+    if current&.key_matches?(key)
+      puts "API key for #{name} already registered"
+      exit 0
+    end
+    current&.revoke!
+    owner.api_keys.create!(name: name, key: key, scopes: [ "read_write" ], source: "web")
+    puts "API key for #{name} registered"
+  '';
   containerUnits = [
     "podman-sure-db"
     "podman-sure-redis"
@@ -86,6 +109,12 @@ in
     subdomain = lib.mkOption {
       type = lib.types.str;
       default = "finance";
+    };
+    apiAddress = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      default = "${webAddress}:3000";
+      description = "The web container's own address, for local API clients (sba-mcp).";
     };
   };
 
@@ -180,10 +209,41 @@ in
             make db-password 32
             make secret-key-base 64
             make oidc-secret 48
+            # The Second Brain Assistant's API key (sba-mcp's LoadCredential), made
+            # here so it always exists; sure-sba-key registers it in Sure.
+            make sba-api-key 32
             printf 'POSTGRES_PASSWORD=%s\nSECRET_KEY_BASE=%s\nOIDC_CLIENT_SECRET=%s\n' \
               "$(cat $s/db-password)" "$(cat $s/secret-key-base)" "$(cat $s/oidc-secret)" > /run/sure/sure.env
             printf 'SURE_OIDC_SECRET=%s\n' "$(cat $s/oidc-secret)" > /run/sure/authentik.env
-            podman network exists sure || podman network create --interface-name sure0 sure
+            podman network exists sure || podman network create --interface-name sure0 --subnet ${subnet} sure
+          '';
+        };
+        # Registers sba-api-key as a read_write API key of the owner (the
+        # super-admin, i.e. the first account), named for the assistant. Rerun on
+        # each deploy; a key with that name and another value is revoked.
+        sure-sba-key = {
+          description = "Register the Second Brain Assistant's Sure API key";
+          wantedBy = [ "multi-user.target" ];
+          requires = [ "podman-sure-web.service" ];
+          after = [ "podman-sure-web.service" ];
+          path = [ pkgs.podman ];
+          startLimitIntervalSec = 900;
+          startLimitBurst = 5;
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            Restart = "on-failure";
+            RestartSec = "60s";
+          };
+          # The key goes in on stdin, never on a command line. First, once:
+          # Sure asks for its encryption backfill (until it completes,
+          # plaintext in encrypted columns is still accepted).
+          script = ''
+            if [ ! -e ${stateDir}/.encryption-backfill-done ]; then
+              podman exec -e DRY_RUN=false sure-web bin/rails security:backfill_encryption
+              touch ${stateDir}/.encryption-backfill-done
+            fi
+            podman exec -i sure-web bin/rails runner ${lib.escapeShellArg sbaKeyRuby} < ${stateDir}/secrets/sba-api-key
           '';
         };
         # A consistent dump for restic; the live Postgres directory is excluded.
@@ -226,6 +286,7 @@ in
     modules.telegramAlerts.watchUnits = containerUnits ++ [
       "sure-prepare"
       "sure-db-dump"
+      "sure-sba-key"
     ];
 
     networking.firewall.interfaces.sure0 = {
@@ -277,6 +338,7 @@ in
           ];
           networks = [ "sure" ];
           ports = [ "127.0.0.1:${toString port}:3000" ];
+          extraOptions = [ "--ip=${webAddress}" ];
           environment = env;
           environmentFiles = [ "/run/sure/sure.env" ];
           inherit volumes;

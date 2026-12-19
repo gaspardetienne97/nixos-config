@@ -43,7 +43,7 @@ def tracked(cfg):
 def test_every_console_script_resolves_to_a_cli_function():
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
-    assert len(scripts) == 23
+    assert len(scripts) == 24
     for name, target in scripts.items():
         module, func = target.split(":")
         assert module == "second_brain.cli", name
@@ -560,3 +560,19 @@ def test_docs_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
     assert calls[-1] == ("docs_update", {"id": 12, "access": "shared", "tags": ["Tax", "IRS"]})
     run(monkeypatch, capsys, cfg, ["sba-docs", "file", "/var/lib/hermes/.hermes/cache/images/x.jpg", "--title", "Lease"])
     assert calls[-1] == ("docs_file", {"path": "/var/lib/hermes/.hermes/cache/images/x.jpg", "title": "Lease", "access": "personal"})
+
+
+def test_money_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
+    from second_brain import mcp_local
+
+    calls = []
+    monkeypatch.setenv("SB_MCP_SOCKET", "/run/sba/mcp/hermes.sock")
+    monkeypatch.setattr(mcp_local, "call", lambda sock, tool, args: calls.append((tool, args)) or {"ok": tool})
+    code, _ = run(monkeypatch, capsys, cfg, ["sba-money", "overview"])
+    assert code == 0 and calls[-1] == ("finance_overview", {})
+    run(monkeypatch, capsys, cfg, ["sba-money", "transactions", "uber", "--category", "Travel", "--kind", "expense"])
+    assert calls[-1] == ("finance_transactions", {"query": "uber", "limit": 20, "category": "Travel", "kind": "expense"})
+    run(monkeypatch, capsys, cfg, ["sba-money", "spending", "2026-11-01", "2026-11-30", "--by", "merchant"])
+    assert calls[-1] == ("finance_spending", {"after": "2026-11-01", "before": "2026-11-30", "by": "merchant"})
+    run(monkeypatch, capsys, cfg, ["sba-money", "update", "abc", "--category", "Dining"])
+    assert calls[-1] == ("finance_update", {"id": "abc", "category": "Dining"})
