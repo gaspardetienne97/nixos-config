@@ -298,6 +298,14 @@ in
           hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
             --skill librarian --skill capture --deliver local --failure-deliver telegram
         fi
+      ''
+      + lib.optionalString (cfg.mcp.enable && (config.modules.sure.enable or false)) ''
+        # Sundays after the nightly Sure upkeep (06:30): file what the fixed
+        # rules left, ask the owner about the rest. [SILENT] when nothing is left.
+        if ! grep -q 'sba-categorize' <<<"$jobs"; then
+          hermes cron create '0 10 * * 0' 'Run the categorize skill.' --name sba-categorize \
+            --skill categorize --deliver telegram
+        fi
       '';
       serviceConfig = sandbox // {
         Type = "oneshot";

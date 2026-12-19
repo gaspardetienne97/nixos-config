@@ -121,17 +121,29 @@ rescue => e
   note.("errors", "match #{txn.id}: #{e.class}: #{e.message}")
 end
 
-# 3. Paychecks and rent cheques that have no category.
+# 3. Uncategorized transactions whose name and amount always mean the same
+#    thing: paychecks, rent cheques, and Venmo/Zelle by size (the owner's
+#    choice, 2026-12-19). [pattern, category, direction, amount range]; Sure
+#    stores money out as a positive amount. Hermes' weekly categorize skill
+#    handles the rest.
 cats = family.categories.index_by(&:name)
+any = (0..)
 rules = [
-  [ /CHERRE|REALPAGE/, "Income", :negative? ],
-  [ /\ACHECK PAID\z/, "Mortgage / Rent", :positive? ]
+  [ /CHERRE|REALPAGE/, "Income", :negative?, any ],
+  [ /\ACHECK PAID\z/, "Mortgage / Rent", :positive?, any ],
+  [ /ZELLE.* FROM /, "Mortgage / Rent", :negative?, 1000.. ],
+  [ /ZELLE.* TO /, "Mortgage / Rent", :positive?, 1000.. ],
+  [ /ZELLE.* TO /, "Gifts & Donations", :positive?, ...1000 ],
+  [ /\AVENMO( PAYMENT| PURCHASE|\z)/, "Food & Drink", :positive?, ...100 ],
+  [ /\AVENMO CASHOUT/, "Income", :negative?, any ]
 ]
 updater = Assistant::Function::UpdateTransaction.new(user)
 family.transactions.where(category_id: nil).includes(entry: :account).find_each do |txn|
   entry = txn.entry
   next unless entry && txn.transfer.nil?
-  rule = rules.find { |re, _, sign| entry.name.to_s.upcase.match?(re) && entry.amount.public_send(sign) }
+  rule = rules.find do |re, _, sign, range|
+    entry.name.to_s.upcase.match?(re) && entry.amount.public_send(sign) && range.cover?(entry.amount.abs)
+  end
   next unless rule && (cat = cats[rule[1]])
   note.("categorized_#{rule[1]}", fmt.(entry))
   updater.call("id" => txn.id, "category_id" => cat.id) if apply
