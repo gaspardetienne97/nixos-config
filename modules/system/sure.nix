@@ -129,6 +129,14 @@ in
       type = lib.types.str;
       default = "finance";
     };
+    # Nightly upkeep (sure-cleanup.rb): each bank sync leaves Sure's transfer
+    # auto-matches pending, and pending pairs still count as income and
+    # spending. Confirms the right ones, rejects wrong pairings, matches the
+    # rest, and files paychecks and rent cheques. "dry-run" only reports.
+    upkeep = lib.mkOption {
+      type = lib.types.enum [ "off" "dry-run" "apply" ];
+      default = "apply";
+    };
     apiAddress = lib.mkOption {
       type = lib.types.str;
       readOnly = true;
@@ -294,6 +302,17 @@ in
             fi
           '';
         };
+        sure-upkeep = lib.mkIf (cfg.upkeep != "off") {
+          description = "Confirm Sure's transfers and file paychecks/rent (${cfg.upkeep})";
+          requires = [ "podman-sure-web.service" ];
+          after = [ "podman-sure-web.service" "sure-sba-key.service" ];
+          path = [ pkgs.podman ];
+          serviceConfig.Type = "oneshot";
+          script = ''
+            podman exec -i ${lib.optionalString (cfg.upkeep == "apply") "-e APPLY=1 "}sure-web \
+              bin/rails runner 'eval($stdin.read)' < ${./sure-cleanup.rb}
+          '';
+        };
         # A consistent dump for restic; the live Postgres directory is excluded.
         sure-db-dump = {
           description = "Dump Sure's database for the backup";
@@ -316,6 +335,16 @@ in
       }))
     ];
 
+    # After the banks' overnight postings and Sure's own syncs.
+    systemd.timers.sure-upkeep = lib.mkIf (cfg.upkeep != "off") {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*-*-* 06:30";
+        Persistent = true;
+        RandomizedDelaySec = "10min";
+      };
+    };
+
     services.restic.backups =
       let
         b = {
@@ -335,6 +364,7 @@ in
       "sure-prepare"
       "sure-db-dump"
       "sure-sba-key"
+      "sure-upkeep"
     ];
 
     networking.firewall.interfaces.sure0 = {
