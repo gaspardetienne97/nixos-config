@@ -211,6 +211,10 @@ in
     };
 
     homelab.services.nextcloud = {
+      monitoring = {
+        units = [ "phpfpm-nextcloud" "redis-nextcloud" ] ++ lib.optional cfg.assistant.enable "nextcloud-ai-worker";
+        probe.path = "/status.php";
+      };
       displayName = "Nextcloud";
       inherit (cfg) subdomain port groups;
       auth = "oidc";

@@ -35,6 +35,7 @@ in
   config = lib.mkIf cfg.enable {
     # Register in the homelab service registry
     homelab.services.syncyomi = {
+      monitoring.units = [ "syncyomi" ];
       displayName = "SyncYomi";
       subdomain = "manga";
       port = cfg.port;

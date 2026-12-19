@@ -199,6 +199,7 @@ in
     # (removed from the nixarr dev branch, no enable flag exists).
     homelab.services = {
       shelfmark = lib.mkIf config.nixarr.shelfmark.enable {
+        monitoring.units = [ "shelfmark" ];
         displayName = "Shelfmark";
         subdomain = "shelfmark";
         port = config.nixarr.shelfmark.port;
@@ -212,6 +213,10 @@ in
         };
       };
       jellyfin = lib.mkIf config.nixarr.jellyfin.enable {
+        monitoring = {
+          units = [ "jellyfin" ];
+          probe.path = "/health";
+        };
         displayName = "Jellyfin";
         subdomain = "stream";
         port = 8096;
@@ -241,6 +246,10 @@ in
       };
 
       jellyseerr = lib.mkIf config.nixarr.seerr.enable {
+        monitoring = {
+          units = [ "seerr" ];
+          probe.path = "/api/v1/status";
+        };
         displayName = "Seerr";
         subdomain = "requests";
         port = 5055;
@@ -264,6 +273,10 @@ in
       };
 
       sonarr = lib.mkIf config.nixarr.sonarr.enable {
+        monitoring = {
+          units = [ "sonarr" ];
+          probe.path = "/ping";
+        };
         displayName = "Sonarr";
         subdomain = "sonarr";
         port = 8989;
@@ -283,6 +296,10 @@ in
       };
 
       radarr = lib.mkIf config.nixarr.radarr.enable {
+        monitoring = {
+          units = [ "radarr" ];
+          probe.path = "/ping";
+        };
         displayName = "Radarr";
         subdomain = "radarr";
         port = 7878;
@@ -302,6 +319,10 @@ in
       };
 
       lidarr = lib.mkIf config.nixarr.lidarr.enable {
+        monitoring = {
+          units = [ "lidarr" ];
+          probe.path = "/ping";
+        };
         displayName = "Lidarr";
         subdomain = "lidarr";
         port = 8686;
@@ -321,6 +342,10 @@ in
       };
 
       prowlarr = lib.mkIf config.nixarr.prowlarr.enable {
+        monitoring = {
+          units = [ "prowlarr" ];
+          probe.path = "/ping";
+        };
         displayName = "Prowlarr";
         subdomain = "prowlarr";
         port = 9696;
@@ -339,6 +364,7 @@ in
       };
 
       bazarr = lib.mkIf config.nixarr.bazarr.enable {
+        monitoring.units = [ "bazarr" ];
         displayName = "Bazarr";
         subdomain = "bazarr";
         port = 6767;
@@ -352,6 +378,7 @@ in
       };
 
       torrents = lib.mkIf config.nixarr.qbittorrent.enable {
+        monitoring.units = [ "qbittorrent" "qui" ] ++ lib.optional cfg.vpnEnable "wg";
         displayName = "qBittorrent";
         subdomain = "torrents";
         port = config.nixarr.qbittorrent.webuiPort; # qui WebUI — single source, don't hardcode

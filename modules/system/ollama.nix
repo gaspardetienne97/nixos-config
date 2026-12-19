@@ -22,6 +22,11 @@ in
   config = lib.mkIf config.modules.ollama.enable {
     # Register in the homelab service registry
     homelab.services.ollama = {
+      # Slow by nature on the P2000; the probe only lists models.
+      monitoring = {
+        units = [ "ollama" ];
+        probe.path = "/api/version";
+      };
       displayName = "Ollama";
       subdomain = "ai";
       port = ollamaPort;

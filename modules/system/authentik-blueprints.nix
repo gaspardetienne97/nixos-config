@@ -14,7 +14,7 @@
 let
   iconUrl = import ../shared/dashboard-icon-url.nix;
   domain = config.homelab.domain;
-  services = config.homelab.services;
+  services = config.homelab.exposedServices;
   url = svc: "https://${svc.subdomain}.${domain}";
 
   forwardServices = lib.filterAttrs (_: s: s.auth == "forward") services;

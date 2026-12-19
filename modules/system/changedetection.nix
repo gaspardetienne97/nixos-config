@@ -24,6 +24,7 @@ in
     };
 
     homelab.services.changedetection = {
+      monitoring.units = [ "changedetection-io" ];
       displayName = "Changedetection";
       inherit subdomain port;
       auth = "forward";

@@ -146,6 +146,10 @@ in
     };
 
     homelab.services.headscale = {
+      monitoring = {
+        units = [ "headscale" ];
+        probe.path = "/health";
+      };
       displayName = "Headscale";
       inherit (cfg) subdomain port;
       # Not "forward": a Tailscale client cannot complete an Authentik forward

@@ -273,6 +273,7 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   # cannot do a browser login per request, so sba-mcp checks Authentik's
   # tokens itself. Caddy flushes text/event-stream (streamable HTTP) as it comes.
   homelab.services.sba = {
+    monitoring.units = [ "sba-mcp" ];
     displayName = "Second Brain Assistant";
     subdomain = "sba";
     inherit port;

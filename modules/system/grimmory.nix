@@ -205,6 +205,7 @@ in
     ];
 
     homelab.services.grimmory = {
+      monitoring.units = [ "podman-grimmory" "podman-grimmory-db" ];
       displayName = "Grimmory";
       # No Grimmory entry in Dashboard Icons yet; use its BookLore predecessor.
       icon = "booklore.png";

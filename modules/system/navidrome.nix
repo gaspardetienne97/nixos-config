@@ -41,6 +41,10 @@ in
     systemd.tmpfiles.rules = [ "d ${backupDir} 0700 navidrome navidrome - -" ];
 
     homelab.services.navidrome = {
+      monitoring = {
+        units = [ "navidrome" ];
+        probe.path = "/ping";
+      };
       displayName = "Navidrome";
       subdomain = "music";
       port = config.services.navidrome.settings.Port;

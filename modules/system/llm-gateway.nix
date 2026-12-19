@@ -112,6 +112,8 @@ in
           num_retries = 1;
         };
         litellm_settings = {
+          # Request, failure, fallback and latency metrics at /metrics/ (unauthenticated, loopback).
+          callbacks = [ "prometheus" ];
           drop_params = true;
           request_timeout = 600;
         };
@@ -140,9 +142,22 @@ in
       '')
     ];
 
-    modules.telegramAlerts.watchUnits = [
-      "litellm"
-      "llm-gateway-key"
-    ];
+    # Internal: monitored like every service, not routed.
+    homelab.services.llm-gateway = {
+      displayName = "LLM gateway";
+      expose = false;
+      inherit (cfg) port;
+      monitoring = {
+        units = [
+          "litellm"
+          "llm-gateway-key"
+        ];
+        probe.path = "/health/liveliness";
+        metrics = {
+          inherit (cfg) port;
+          path = "/metrics/";
+        };
+      };
+    };
   };
 }

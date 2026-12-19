@@ -178,6 +178,10 @@ in
     ];
 
     homelab.services.sure = {
+      monitoring = {
+        units = containerUnits;
+        probe.path = "/up";
+      };
       displayName = "Sure";
       inherit (cfg) subdomain;
       inherit port;

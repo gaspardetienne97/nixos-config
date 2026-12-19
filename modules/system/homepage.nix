@@ -16,6 +16,7 @@ in
   config = lib.mkIf config.modules.homepage.enable {
     # Register in the homelab service registry (no tile — it IS the dashboard)
     homelab.services.homepage = {
+      monitoring.units = [ "homepage-dashboard" ];
       displayName = "Homepage";
       icon = iconUrl "homepage.png";
       subdomain = "services";
@@ -130,7 +131,7 @@ in
       services =
         let
           domain = config.homelab.domain;
-          tiles = lib.filterAttrs (_: svc: svc.homepage != null) config.homelab.services;
+          tiles = lib.filterAttrs (_: svc: svc.homepage != null) config.homelab.exposedServices;
           tileFor = svc: {
             ${svc.displayName} =
               {

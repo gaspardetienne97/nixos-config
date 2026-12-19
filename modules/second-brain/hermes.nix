@@ -55,6 +55,13 @@ in
       }
     ];
 
+    # Internal: no HTTP port to probe; its unit failing alerts on Telegram.
+    homelab.services.hermes = {
+      displayName = "Hermes";
+      expose = false;
+      monitoring.units = [ "hermes-agent" ];
+    };
+
     services.hermes-agent = {
       enable = true;
       addToSystemPackages = true;

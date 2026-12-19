@@ -28,10 +28,16 @@
     assertions =
       let
         reserved = [ "root" "auth" "sso" ];
-        clashing = lib.intersectLists reserved (lib.attrNames config.homelab.services);
-        subdomains = lib.mapAttrsToList (_: svc: svc.subdomain) config.homelab.services;
+        clashing = lib.intersectLists reserved (lib.attrNames config.homelab.exposedServices);
+        subdomains = lib.mapAttrsToList (_: svc: svc.subdomain) config.homelab.exposedServices;
       in
       [
+        {
+          assertion = lib.all (svc: svc.subdomain != null && svc.port != null) (lib.attrValues config.homelab.exposedServices);
+          message = "exposed homelab.services need a subdomain and a port (set expose = false for internal ones); missing on: ${
+            lib.concatStringsSep ", " (lib.attrNames (lib.filterAttrs (_: s: s.subdomain == null || s.port == null) config.homelab.exposedServices))
+          }";
+        }
         {
           assertion = clashing == [ ];
           message = "homelab.services must not use the reserved names ${lib.concatStringsSep ", " reserved} (used by hand-written Caddy matchers); offending: ${lib.concatStringsSep ", " clashing}";
@@ -41,7 +47,7 @@
           message = "homelab.services subdomains must be unique; got: ${lib.concatStringsSep ", " subdomains}";
         }
         {
-          assertion = lib.all (svc: svc.nativeAuthPaths == [ ] || svc.auth == "forward") (lib.attrValues config.homelab.services);
+          assertion = lib.all (svc: svc.nativeAuthPaths == [ ] || svc.auth == "forward") (lib.attrValues config.homelab.exposedServices);
           message = "homelab.services.nativeAuthPaths requires auth = forward";
         }
       ];
@@ -145,7 +151,7 @@
           }
 
           # --- generated from homelab.services ---
-          ${lib.concatStringsSep "\n" (lib.mapAttrsToList svcBlock config.homelab.services)}
+          ${lib.concatStringsSep "\n" (lib.mapAttrsToList svcBlock config.homelab.exposedServices)}
 
           # Default fallback
           handle {

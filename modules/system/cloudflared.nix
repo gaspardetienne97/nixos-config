@@ -50,7 +50,7 @@
             }
             // lib.mapAttrs' (
               _: svc: lib.nameValuePair "${svc.subdomain}.${domain}" viaCaddy
-            ) config.homelab.services;
+            ) config.homelab.exposedServices;
           default = "http_status:404";
         };
       };

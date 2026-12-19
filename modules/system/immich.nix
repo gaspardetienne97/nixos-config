@@ -8,6 +8,10 @@
 
     # Register in the homelab service registry
     homelab.services.immich = {
+      monitoring = {
+        units = [ "immich-server" "immich-machine-learning" "redis-immich" ];
+        probe.path = "/api/server/ping";
+      };
       displayName = "Immich";
       subdomain = "photos";
       port = 2283;

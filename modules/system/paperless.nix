@@ -192,6 +192,20 @@ in
 
     # Gotenberg's default 3000 is the personal website's.
     services.gotenberg.port = 3091;
+    # Paperless's converters (internal): monitored, not routed.
+    homelab.services.gotenberg = {
+      expose = false;
+      port = config.services.gotenberg.port;
+      monitoring = {
+        units = [ "gotenberg" ];
+        probe.path = "/health";
+      };
+    };
+    homelab.services.tika = {
+      expose = false;
+      port = config.services.tika.port;
+      monitoring.units = [ "tika" ];
+    };
 
     services.ollama.loadModels = [
       "qwen3.5:4b"
@@ -266,6 +280,10 @@ in
     };
 
     homelab.services.paperless = {
+      monitoring = {
+        units = [ "paperless-web" "paperless-consumer" "paperless-scheduler" "paperless-task-queue" "redis-paperless" ];
+        probe.path = "/api/";
+      };
       displayName = "Paperless";
       subdomain = "docs";
       inherit port;

@@ -20,6 +20,7 @@
     ../../modules/system/security.nix
     ../../modules/system/monitoring.nix
     ../../modules/system/monitoring-dashboards.nix
+    ../../modules/system/service-monitoring.nix
     ../../modules/system/backup.nix
     ../../modules/system/firefly.nix
     ../../modules/system/sure.nix

@@ -18,7 +18,7 @@ let
   # the blueprints use, so a new OIDC integration is monitored automatically.
   # Slug convention matches authentik-blueprints.nix: <service>-oidc.
   oidcApps = map (key: "${key}-oidc") (
-    lib.attrNames (lib.filterAttrs (_: s: s.auth == "oidc") config.homelab.services)
+    lib.attrNames (lib.filterAttrs (_: s: s.auth == "oidc") config.homelab.exposedServices)
   );
 
   # Probes what clients actually see. authentik publishes the signing certificate
@@ -111,6 +111,10 @@ in {
 
     # Register Grafana in the homelab service registry
     homelab.services.grafana = lib.mkIf cfg.enableGrafana {
+      monitoring = {
+        units = [ "grafana" ];
+        probe.path = "/api/health";
+      };
       displayName = "Monitoring";
       subdomain = "monitoring";
       port = grafanaPort;
