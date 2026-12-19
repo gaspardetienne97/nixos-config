@@ -679,6 +679,10 @@ def money_main() -> None:
     sp.add_argument("before", help="YYYY-MM-DD")
     sp.add_argument("--by", choices=["category", "merchant"], default="category")
     sp.add_argument("--account")
+    sub.add_parser("sure-tools", help="Sure's own read-only tools (budgets, holdings, bills...) and their arguments")
+    st = sub.add_parser("sure", help="run one of Sure's read-only tools")
+    st.add_argument("tool")
+    st.add_argument("--args", default="{}", help="the tool's arguments as a JSON object")
     up = sub.add_parser("update", help="change a transaction's category, notes or name")
     up.add_argument("id")
     up.add_argument("--category")
@@ -700,6 +704,14 @@ def money_main() -> None:
             return mcp_local.call(sock, "finance_transactions", args)
         if a.cmd == "spending":
             return mcp_local.call(sock, "finance_spending", {"after": a.after, "before": a.before, "by": a.by} | given("account"))
+        if a.cmd == "sure-tools":
+            return {"tools": mcp_local.call(sock, "finance_sure_tools", {})}
+        if a.cmd == "sure":
+            try:
+                args = json.loads(a.args)
+            except ValueError:
+                raise ToolError("--args is a JSON object", code=INVALID) from None
+            return mcp_local.call(sock, "finance_sure", {"tool": a.tool, "arguments": args})
         return mcp_local.call(sock, "finance_update", {"id": a.id} | given("category", "notes", "name"))
 
     run_cli(run)

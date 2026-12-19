@@ -576,3 +576,15 @@ def test_money_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
     assert calls[-1] == ("finance_spending", {"after": "2026-11-01", "before": "2026-11-30", "by": "merchant"})
     run(monkeypatch, capsys, cfg, ["sba-money", "update", "abc", "--category", "Dining"])
     assert calls[-1] == ("finance_update", {"id": "abc", "category": "Dining"})
+
+
+def test_money_cli_sure_tools(monkeypatch, capsys, cfg):
+    from second_brain import mcp_local
+
+    calls = []
+    monkeypatch.setenv("SB_MCP_SOCKET", "/run/sba/mcp/hermes.sock")
+    monkeypatch.setattr(mcp_local, "call", lambda sock, tool, args: calls.append((tool, args)) or {"ok": tool})
+    run(monkeypatch, capsys, cfg, ["sba-money", "sure", "get_budget", "--args", '{"month": "2026-12"}'])
+    assert calls[-1] == ("finance_sure", {"tool": "get_budget", "arguments": {"month": "2026-12"}})
+    code, _ = run(monkeypatch, capsys, cfg, ["sba-money", "sure", "get_budget", "--args", "nope"])
+    assert code != 0

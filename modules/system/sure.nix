@@ -28,6 +28,10 @@ let
   # see this address anyway).
   subnet = "10.89.1.0/24";
   webAddress = "10.89.1.10";
+  gateway = "10.89.1.1"; # the host, on the sure0 bridge
+  ollamaProxyPort = 11436;
+  # hermes-local is made by the Second Brain's fallback (fallback.nix).
+  ai = (config.modules.ollama.enable or false) && (config.modules.secondBrain.enable or false);
   tag = "2026.12.9";
 
   sureImage = pkgs.dockerTools.pullImage {
@@ -76,6 +80,21 @@ let
     AUTH_LOCAL_LOGIN_ENABLED = "false";
     AUTH_LOCAL_ADMIN_OVERRIDE_ENABLED = "true";
     AUTH_JIT_MODE = "create_and_link";
+  }
+  // lib.optionalAttrs ai {
+    # The chat assistant (and auto-categorization) on the local Ollama, through
+    # a proxy that passes only model listing and chat. Same model as Hermes's
+    # fallback (fallback.nix: qwen3.5:4b with a 64K window), so one stays loaded.
+    # Slow on the P2000 (minutes for a fresh prompt), hence the long timeouts:
+    # (1 + 2 tool rounds) x 600 s + headroom.
+    OPENAI_ACCESS_TOKEN = "ollama-local";
+    OPENAI_URI_BASE = "http://${gateway}:${toString ollamaProxyPort}/v1";
+    OPENAI_MODEL = "hermes-local";
+    LLM_CONTEXT_WINDOW = "16384";
+    OPENAI_REQUEST_TIMEOUT = "600";
+    ASSISTANT_MAX_TOOL_CALL_ITERATIONS = "2";
+    AI_RESPONSE_TIMEOUT = "2100";
+    OPENAI_SUPPORTS_PDF_PROCESSING = "false";
   };
   volumes = [ "${stateDir}/storage:/rails/storage" ];
   sbaKeyRuby = ''
@@ -142,6 +161,10 @@ in
       extraCaddyConfig = ''
         @sure_signup path /registration /registration/*
         redir @sure_signup /sessions/new 303
+        # Sure's MCP endpoint takes the server token, which can also write and
+        # delete; only sba-mcp uses it, on the container's own address.
+        @sure_mcp path /mcp /mcp/*
+        respond @sure_mcp 404
       '';
       homepage = {
         category = "Cloud & Productivity";
@@ -212,8 +235,13 @@ in
             # The Second Brain Assistant's API key (sba-mcp's LoadCredential), made
             # here so it always exists; sure-sba-key registers it in Sure.
             make sba-api-key 32
-            printf 'POSTGRES_PASSWORD=%s\nSECRET_KEY_BASE=%s\nOIDC_CLIENT_SECRET=%s\n' \
-              "$(cat $s/db-password)" "$(cat $s/secret-key-base)" "$(cat $s/oidc-secret)" > /run/sure/sure.env
+            # Sure's /mcp server token (sba-mcp's read-only pass-through); its user
+            # is MCP_USER_EMAIL in mcp-user.env, filled in by sure-sba-key from
+            # the database so no address goes in the repository.
+            make mcp-token 32
+            [ -e $s/mcp-user.env ] || : > $s/mcp-user.env
+            printf 'POSTGRES_PASSWORD=%s\nSECRET_KEY_BASE=%s\nOIDC_CLIENT_SECRET=%s\nMCP_API_TOKEN=%s\n' \
+              "$(cat $s/db-password)" "$(cat $s/secret-key-base)" "$(cat $s/oidc-secret)" "$(cat $s/mcp-token)" > /run/sure/sure.env
             printf 'SURE_OIDC_SECRET=%s\n' "$(cat $s/oidc-secret)" > /run/sure/authentik.env
             podman network exists sure || podman network create --interface-name sure0 --subnet ${subnet} sure
           '';
@@ -226,7 +254,11 @@ in
           wantedBy = [ "multi-user.target" ];
           requires = [ "podman-sure-web.service" ];
           after = [ "podman-sure-web.service" ];
-          path = [ pkgs.podman ];
+          path = [
+            pkgs.podman
+            pkgs.systemd
+            pkgs.gnused
+          ];
           startLimitIntervalSec = 900;
           startLimitBurst = 5;
           serviceConfig = {
@@ -244,6 +276,22 @@ in
               touch ${stateDir}/.encryption-backfill-done
             fi
             podman exec -i sure-web bin/rails runner ${lib.escapeShellArg sbaKeyRuby} < ${stateDir}/secrets/sba-api-key
+            # The /mcp token acts as the owner; Sure finds the user by email. Captured,
+            # never logged. Changing it needs a restart of the web container, which
+            # also restarts this unit (Requires=); it is scheduled a few seconds out
+            # so this run finishes first instead of being killed mid-way. The rerun
+            # then finds nothing to change.
+            email=$(podman exec sure-web bin/rails runner \
+              'u = User.where(role: "super_admin").order(:created_at).first; puts "OWNER=#{u&.email}"' 2>/dev/null \
+              | sed -n 's/^OWNER=//p')
+            if [ -n "$email" ]; then
+              want="MCP_USER_EMAIL=$email"
+              if [ "$(cat ${stateDir}/secrets/mcp-user.env)" != "$want" ]; then
+                printf '%s\n' "$want" > ${stateDir}/secrets/mcp-user.env
+                echo "Sure's MCP user set; restarting the web container"
+                systemd-run --on-active=10s --unit=sure-web-restart-mcp systemctl restart podman-sure-web.service
+              fi
+            fi
           '';
         };
         # A consistent dump for restic; the live Postgres directory is excluded.
@@ -291,7 +339,38 @@ in
 
     networking.firewall.interfaces.sure0 = {
       allowedUDPPorts = [ 53 ];
-      allowedTCPPorts = [ 53 ];
+      allowedTCPPorts = [ 53 ] ++ lib.optional ai ollamaProxyPort;
+    };
+
+    # Ollama for Sure's containers: only model listing and chat (no pull,
+    # create, delete), and only from the sure0 subnet. It listens on every
+    # address (sure0 may not exist yet when Caddy starts); the firewall opens
+    # it on sure0 alone and remote_ip refuses anyone else (loopback, tailnet).
+    services.caddy.virtualHosts."http://:${toString ollamaProxyPort}" = lib.mkIf ai {
+      logFormat = "output discard";
+      extraConfig = ''
+        # The subnet check sits in each matcher: Caddy runs handle blocks
+        # before respond, so a separate "refuse outsiders" respond would never fire.
+        @read {
+          remote_ip ${subnet}
+          method GET
+          path /v1/models /v1/models/*
+        }
+        @chat {
+          remote_ip ${subnet}
+          method POST
+          path /v1/chat/completions
+        }
+        handle @read {
+          reverse_proxy 127.0.0.1:${toString config.services.ollama.port}
+        }
+        handle @chat {
+          reverse_proxy 127.0.0.1:${toString config.services.ollama.port} {
+            flush_interval -1
+          }
+        }
+        respond 403
+      '';
     };
 
     virtualisation.oci-containers = {
@@ -340,7 +419,10 @@ in
           ports = [ "127.0.0.1:${toString port}:3000" ];
           extraOptions = [ "--ip=${webAddress}" ];
           environment = env;
-          environmentFiles = [ "/run/sure/sure.env" ];
+          environmentFiles = [
+            "/run/sure/sure.env"
+            "${stateDir}/secrets/mcp-user.env"
+          ];
           inherit volumes;
         };
         sure-worker = {

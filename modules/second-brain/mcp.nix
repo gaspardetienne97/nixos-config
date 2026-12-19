@@ -83,6 +83,7 @@ let
     SB_SURE_URL = "http://${config.modules.sure.apiAddress}";
     SB_SURE_KEY_FILE = "%d/sure-key";
     SB_SURE_LINK = "https://${config.modules.sure.subdomain}.${config.homelab.domain}";
+    SB_SURE_MCP_TOKEN_FILE = "%d/sure-mcp-token";
   }
   // lib.optionalAttrs (officeAccounts != [ ]) {
     SB_OFFICE_STATE = "/var/lib/${officeState}";
@@ -190,7 +191,10 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
             "alert-chat:${config.sops.secrets."alerts/telegram_chat_id".path}"
           ]
           ++ lib.optional documents "paperless-token:${config.sops.secrets."sba/paperless_token".path}"
-          ++ lib.optional money "sure-key:/var/lib/sure/secrets/sba-api-key";
+          ++ lib.optionals money [
+            "sure-key:/var/lib/sure/secrets/sba-api-key"
+            "sure-mcp-token:/var/lib/sure/secrets/mcp-token"
+          ];
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;

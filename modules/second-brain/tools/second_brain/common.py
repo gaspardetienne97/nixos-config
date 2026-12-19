@@ -78,6 +78,7 @@ class Config:
     sure_url: str = "http://127.0.0.1:3010"
     sure_key_file: Path | None = None  # the owner's Sure API key for the assistant, a credential
     sure_link: str = ""  # https://finance.<domain>
+    sure_mcp_token_file: Path | None = None  # Sure's /mcp server token, a credential
     image_dir: Path = Path("/var/lib/hermes/.hermes/cache/images")  # Telegram photos
 
     @property
@@ -145,6 +146,7 @@ def config() -> Config:
         sure_url=env("SB_SURE_URL", "http://127.0.0.1:3010"),
         sure_key_file=_path_env("SB_SURE_KEY_FILE"),
         sure_link=env("SB_SURE_LINK", ""),
+        sure_mcp_token_file=_path_env("SB_SURE_MCP_TOKEN_FILE"),
         image_dir=Path(env("SB_IMAGE_DIR", "/var/lib/hermes/.hermes/cache/images")),
     )
 

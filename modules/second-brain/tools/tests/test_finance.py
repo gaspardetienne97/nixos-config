@@ -194,3 +194,50 @@ def test_bad_dates(sure):
         s.spending("personal", "last month", "2026-12-31")
     with pytest.raises(ToolError, match="later than"):
         s.spending("personal", "2026-12-31", "2026-12-01")
+
+
+class FakeMcp:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, method, url, headers=None, json=None, timeout=None):
+        assert (method, url) == ("POST", BASE + "/mcp")
+        self.calls.append(json)
+        if headers.get("Authorization") != "Bearer t0k":
+            return _Resp(401, {})
+        if json["method"] == "tools/list":
+            tools = [{"name": n, "description": n, "inputSchema": {}} for n in ("get_budget", "delete_transaction", "update_budget")]
+            return _Resp(200, {"jsonrpc": "2.0", "id": json["id"], "result": {"tools": tools}})
+        name = json["params"]["name"]
+        text = '{"month": "2026-12", "spent": 120}' if name == "get_budget" else "boom"
+        return _Resp(200, {"jsonrpc": "2.0", "id": json["id"],
+                           "result": {"content": [{"type": "text", "text": text}], "isError": name != "get_budget"}})  # fmt: skip
+
+
+@pytest.fixture
+def sure_tools(tmp_path, monkeypatch):
+    fake = FakeMcp()
+    monkeypatch.setattr(finance.requests, "request", fake)
+    tok = tmp_path / "tok"
+    tok.write_text("t0k")
+    return finance.SureTools(BASE, tok), fake
+
+
+def test_sure_tools_lists_only_read_only_ones(sure_tools):
+    tools, _ = sure_tools
+    assert [t["name"] for t in tools.list("personal")] == ["get_budget"]
+
+
+def test_sure_tool_calls_are_allowlisted_and_personal(sure_tools):
+    tools, fake = sure_tools
+    out = tools.call("personal", "get_budget", {"month": "2026-12"})
+    assert out["result"] == {"month": "2026-12", "spent": 120} and "data" in out["note"]
+    assert fake.calls[-1]["params"] == {"name": "get_budget", "arguments": {"month": "2026-12"}}
+    n = len(fake.calls)
+    for bad in ("delete_transaction", "update_budget", "create_rule"):
+        with pytest.raises(ToolError, match="not one of Sure's read-only tools"):
+            tools.call("personal", bad)
+    with pytest.raises(ToolError, match="personal"):
+        tools.call("work", "get_budget")
+    assert len(fake.calls) == n  # refused before anything was sent
+    assert not finance.READ_ONLY_TOOLS & {"delete_transaction", "delete_category", "update_transaction", "create_transaction", "apply_rule"}

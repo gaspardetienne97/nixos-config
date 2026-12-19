@@ -9,6 +9,7 @@ notes come from banks and merchants, so they go back marked as data."""
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -241,6 +242,76 @@ class Sure:
             raise ToolError("nothing to change (category, notes or name)", code=INVALID)
         new = self._call("PATCH", f"/api/v1/transactions/{tid}", json={"transaction": body})
         return self._row(new) | {"note": NOTE}
+
+
+# Sure's own assistant tools (its /mcp endpoint) that only read. Anything
+# that creates, updates, applies, matches, records, imports or deletes is
+# absent on purpose; a name Sure adds later stays unreachable until listed.
+READ_ONLY_TOOLS = frozenset({
+    "get_accounts", "get_balance_sheet", "get_income_statement", "get_budget", "get_holdings",
+    "get_valuations", "get_transactions", "get_uncategorized_transactions", "get_recurring_transactions",
+    "get_insights", "get_bills", "get_bill_details", "get_bill_audit", "get_paycheck_plan",
+    "get_categories", "get_merchants", "get_tags", "get_rules", "get_statement_coverage",
+    "list_account_statements", "get_account_statement", "search_family_files",
+})  # fmt: skip
+MCP_TIMEOUT = 120
+
+
+class SureTools:
+    """Sure's read-only assistant tools over its MCP endpoint (JSON-RPC, no
+    session needed), with the server token sure.nix generates."""
+
+    def __init__(self, base_url: str, token_file: Path):
+        self.url = base_url.rstrip("/") + "/mcp"
+        self.token_file = token_file
+        self._seq = 0
+
+    def _rpc(self, method: str, params: dict[str, Any]) -> Any:
+        try:
+            token = self.token_file.read_text().strip()
+        except OSError as err:
+            raise ToolError(f"the Sure MCP token is unavailable: {type(err).__name__}") from err
+        self._seq += 1
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json",
+                   "Mcp-Protocol-Version": "2025-06-18"}  # fmt: skip
+        body = {"jsonrpc": "2.0", "id": self._seq, "method": method, "params": params}
+        try:
+            r = requests.request("POST", self.url, headers=headers, json=body, timeout=MCP_TIMEOUT)
+        except requests.RequestException as err:
+            raise ToolError(f"Sure is not reachable: {type(err).__name__}") from err
+        if r.status_code >= 400:
+            raise ToolError(f"Sure refused it: HTTP {r.status_code}")
+        reply = r.json()
+        if err := reply.get("error"):
+            raise ToolError(f"Sure: {err.get('message', err)}")
+        return reply.get("result") or {}
+
+    def list(self, scope: Scope) -> list[dict[str, Any]]:
+        _personal(scope)
+        tools = self._rpc("tools/list", {}).get("tools", [])
+        return [
+            {"name": t["name"], "description": t.get("description", ""), "arguments": t.get("inputSchema", {})}
+            for t in tools
+            if t.get("name") in READ_ONLY_TOOLS
+        ]
+
+    def call(self, scope: Scope, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        _personal(scope)
+        if name not in READ_ONLY_TOOLS:
+            raise ToolError(f"{name!r} is not one of Sure's read-only tools (see finance_sure_tools)", code=INVALID)
+        if arguments is not None and not isinstance(arguments, dict):
+            raise ToolError("arguments is an object", code=INVALID)
+        result = self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
+        texts = [c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"]
+        out: Any = texts[0] if len(texts) == 1 else texts
+        if isinstance(out, str):
+            try:
+                out = json.loads(out)
+            except ValueError:
+                pass
+        if result.get("isError"):
+            raise ToolError(f"Sure's {name} failed: {out}")
+        return {"tool": name, "result": out, "note": NOTE}
 
 
 def _counts_as_spending(t: dict[str, Any]) -> bool:
