@@ -6,9 +6,9 @@
 #     (Alertmanager -> Telegram);
 #   - its units on the Telegram failure list (modules.telegramAlerts);
 #   - the Grafana "Services" dashboard: a dropdown of every entry with its
-#     probe, response time, units and error logs, then Caddy traffic per
-#     host and the host itself (CPU, memory, disks). The only provisioned
-#     dashboard (monitoring-dashboards.nix's five were removed 2026-12-19).
+#     probe, response time, units and error logs, then public traffic per
+#     host (Caddy's access log) and the host itself (CPU, memory, disks).
+#     The only provisioned dashboard (monitoring-dashboards.nix's five were removed 2026-12-19).
 # Registering a service is all it takes; nothing here names one.
 {
   config,
@@ -256,16 +256,18 @@ let
         targets = [ { expr = ''{job="systemd-journal", unit=~"''${service:raw}", priority=~"[0-3]"}''; } ];
       })
 
-      # Traffic through Caddy (public requests via the tunnel), per host.
-      (row 20 36 "Traffic (Caddy, every exposed service)")
+      # Public requests through the tunnel, from Caddy's access log in Loki
+      # (its metrics cannot split by host: every service shares the :8090
+      # site, so per_host reports them all as "_other").
+      (row 20 36 "Traffic (Caddy access log, every exposed service)")
       (panel 21 { x = 0; y = 37; w = 8; h = 8; } {
         title = "Requests per second";
         type = "timeseries";
-        datasource = prom;
+        datasource = "Loki";
         targets = [
           {
-            expr = "sum by (host) (rate(caddy_http_requests_total[5m]))";
-            legendFormat = "{{host}}";
+            expr = ''sum by (vhost) (rate({job="caddy"} | json vhost="request.host" [5m]))'';
+            legendFormat = "{{vhost}}";
           }
         ];
         fieldConfig.defaults.unit = "reqps";
@@ -273,11 +275,11 @@ let
       (panel 22 { x = 8; y = 37; w = 8; h = 8; } {
         title = "Response time (95th percentile)";
         type = "timeseries";
-        datasource = prom;
+        datasource = "Loki";
         targets = [
           {
-            expr = "histogram_quantile(0.95, sum by (le, host) (rate(caddy_http_request_duration_seconds_bucket[5m])))";
-            legendFormat = "{{host}}";
+            expr = ''quantile_over_time(0.95, {job="caddy"} | json vhost="request.host", duration="duration" | unwrap duration [5m]) by (vhost)'';
+            legendFormat = "{{vhost}}";
           }
         ];
         fieldConfig.defaults.unit = "s";
@@ -285,11 +287,11 @@ let
       (panel 23 { x = 16; y = 37; w = 8; h = 8; } {
         title = "Server errors (5xx) per second";
         type = "timeseries";
-        datasource = prom;
+        datasource = "Loki";
         targets = [
           {
-            expr = ''sum by (host) (rate(caddy_http_requests_total{code=~"5.."}[5m]))'';
-            legendFormat = "{{host}}";
+            expr = ''sum by (vhost) (rate({job="caddy"} | json vhost="request.host", status="status" | status >= 500 [5m]))'';
+            legendFormat = "{{vhost}}";
           }
         ];
         fieldConfig.defaults.unit = "reqps";
