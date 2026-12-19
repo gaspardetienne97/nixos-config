@@ -120,6 +120,8 @@ in {
       port = grafanaPort;
       auth = "oidc";
       groups = [ "homelab-admin" ];
+      # Grafana checks the browser's Origin against Host on session requests.
+      preserveHost = true;
       websockets = true;
       icon = "grafana.png";
       homepage = {
