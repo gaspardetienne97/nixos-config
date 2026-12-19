@@ -69,6 +69,11 @@
       # Global configuration for all sites
       globalConfig = ''
         acme_dns cloudflare {env.CF_API_TOKEN}
+        # Request count, latency and status per host (the Services dashboard's
+        # Traffic section); without this Caddy publishes no HTTP metrics.
+        metrics {
+          per_host
+        }
       '';
 
       # HTTP-only server for Cloudflare tunnel on port 8090

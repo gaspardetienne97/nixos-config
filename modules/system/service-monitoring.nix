@@ -6,7 +6,9 @@
 #     (Alertmanager -> Telegram);
 #   - its units on the Telegram failure list (modules.telegramAlerts);
 #   - the Grafana "Services" dashboard: a dropdown of every entry with its
-#     probe, response time, units and error logs.
+#     probe, response time, units and error logs, then Caddy traffic per
+#     host and the host itself (CPU, memory, disks). The only provisioned
+#     dashboard (monitoring-dashboards.nix's five were removed 2026-12-19).
 # Registering a service is all it takes; nothing here names one.
 {
   config,
@@ -80,6 +82,13 @@ let
   # ${service:raw} the regex of its units.
   prom = "Prometheus";
   panel = id: gridPos: attrs: { inherit id gridPos; } // attrs;
+  row = id: y: title: {
+    inherit id title;
+    type = "row";
+    collapsed = false;
+    gridPos = { x = 0; inherit y; w = 24; h = 1; };
+    panels = [ ];
+  };
   dashboard = {
     uid = "homelab-services";
     title = "Services";
@@ -246,6 +255,144 @@ let
         datasource = "Loki";
         targets = [ { expr = ''{job="systemd-journal", unit=~"''${service:raw}", priority=~"[0-3]"}''; } ];
       })
+
+      # Traffic through Caddy (public requests via the tunnel), per host.
+      (row 20 36 "Traffic (Caddy, every exposed service)")
+      (panel 21 { x = 0; y = 37; w = 8; h = 8; } {
+        title = "Requests per second";
+        type = "timeseries";
+        datasource = prom;
+        targets = [
+          {
+            expr = "sum by (host) (rate(caddy_http_requests_total[5m]))";
+            legendFormat = "{{host}}";
+          }
+        ];
+        fieldConfig.defaults.unit = "reqps";
+      })
+      (panel 22 { x = 8; y = 37; w = 8; h = 8; } {
+        title = "Response time (95th percentile)";
+        type = "timeseries";
+        datasource = prom;
+        targets = [
+          {
+            expr = "histogram_quantile(0.95, sum by (le, host) (rate(caddy_http_request_duration_seconds_bucket[5m])))";
+            legendFormat = "{{host}}";
+          }
+        ];
+        fieldConfig.defaults.unit = "s";
+      })
+      (panel 23 { x = 16; y = 37; w = 8; h = 8; } {
+        title = "Server errors (5xx) per second";
+        type = "timeseries";
+        datasource = prom;
+        targets = [
+          {
+            expr = ''sum by (host) (rate(caddy_http_requests_total{code=~"5.."}[5m]))'';
+            legendFormat = "{{host}}";
+          }
+        ];
+        fieldConfig.defaults.unit = "reqps";
+      })
+
+      # The machine itself.
+      (row 30 45 "Host")
+      (panel 31 { x = 0; y = 46; w = 8; h = 8; } {
+        title = "CPU busy";
+        type = "timeseries";
+        datasource = prom;
+        targets = [
+          {
+            expr = ''100 - avg(irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100'';
+            legendFormat = "CPU";
+          }
+        ];
+        fieldConfig.defaults = {
+          unit = "percent";
+          max = 100;
+        };
+      })
+      (panel 32 { x = 8; y = 46; w = 8; h = 8; } {
+        title = "Memory used";
+        type = "timeseries";
+        datasource = prom;
+        targets = [
+          {
+            expr = "(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100";
+            legendFormat = "memory";
+          }
+        ];
+        fieldConfig.defaults = {
+          unit = "percent";
+          max = 100;
+        };
+      })
+      (panel 33 { x = 16; y = 46; w = 8; h = 8; } {
+        title = "Disk used";
+        type = "bargauge";
+        datasource = prom;
+        targets = [
+          {
+            expr = ''(1 - node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|overlay|squashfs|nsfs|fuse.*|vfat"} / node_filesystem_size_bytes) * 100'';
+            legendFormat = "{{mountpoint}}";
+            instant = true;
+          }
+        ];
+        fieldConfig.defaults = {
+          unit = "percent";
+          min = 0;
+          max = 100;
+          thresholds = {
+            mode = "absolute";
+            steps = [
+              { color = "green"; value = null; }
+              { color = "orange"; value = 75; }
+              { color = "red"; value = 90; }
+            ];
+          };
+        };
+        options.orientation = "horizontal";
+      })
+      (panel 34 { x = 0; y = 54; w = 12; h = 6; } {
+        title = "Disk health (SMART)";
+        type = "stat";
+        datasource = prom;
+        targets = [
+          {
+            expr = "smartctl_device_smart_status";
+            legendFormat = "{{device}}";
+            instant = true;
+          }
+        ];
+        fieldConfig.defaults.mappings = [
+          {
+            type = "value";
+            options = {
+              "1" = { text = "healthy"; color = "green"; };
+              "0" = { text = "FAILING"; color = "red"; };
+            };
+          }
+        ];
+        options = {
+          colorMode = "background";
+          textMode = "value_and_name";
+        };
+      })
+      (panel 35 { x = 12; y = 54; w = 12; h = 6; } {
+        title = "Disk temperature and wear";
+        type = "timeseries";
+        datasource = prom;
+        targets = [
+          {
+            expr = "smartctl_device_temperature";
+            legendFormat = "{{device}} °C";
+          }
+          {
+            expr = "smartctl_device_percentage_used";
+            legendFormat = "{{device}} wear %";
+          }
+        ];
+      })
     ];
   };
 in
@@ -300,7 +447,8 @@ lib.mkIf (config.modules.monitoring.enable or false) {
 
   modules.telegramAlerts.watchUnits = lib.concatMap (s: s.monitoring.units) (lib.attrValues services);
 
-  # Its own provider and folder (monitoring.nix's reads /var/lib/grafana/dashboards).
+  # Its own provider and folder (monitoring.nix's "homelab" provider reads
+  # /var/lib/grafana/dashboards, for dashboards made by hand).
   environment.etc."grafana/generated-dashboards/services.json".text = builtins.toJSON dashboard;
   services.grafana.provision.dashboards.settings.providers = [
     {
