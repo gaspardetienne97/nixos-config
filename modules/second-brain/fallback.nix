@@ -9,8 +9,8 @@
 # Hermes otherwise has no loopback access (SSRF guard: its terminal tool has
 # curl), so it reaches Ollama through a Caddy listener that passes only the
 # read and chat endpoints (no pull, delete, create or push), and an iptables
-# rule limits the hermes user on loopback to that port and changedetection's
-# (sba-mcp, same user).
+# rule limits the hermes user on loopback to that port, changedetection's and
+# Paperless's (both for sba-mcp, same user; Paperless's API needs a token).
 {
   config,
   lib,
@@ -26,6 +26,8 @@ let
   model = "hermes-local";
   numCtx = 65536;
   changedetectionPort = config.services.changedetection-io.port or 5000;
+  # sba-mcp (same user) calls Paperless's API with the sba token.
+  paperlessPorts = lib.optional (config.modules.paperless.enable or false) config.services.paperless.port;
   chain = "sba-loopback";
   iptables = "${pkgs.iptables}/bin/iptables";
 in
@@ -110,7 +112,7 @@ lib.mkIf (cfg.enable && (config.modules.ollama.enable or false)) {
     ${iptables} -A ${chain} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     ${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString proxyPort} -j ACCEPT
     ${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString changedetectionPort} -j ACCEPT
-    ${iptables} -A ${chain} -j REJECT
+    ${lib.concatMapStrings (port: "${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString port} -j ACCEPT\n") paperlessPorts}    ${iptables} -A ${chain} -j REJECT
     ${iptables} -C OUTPUT -o lo -m owner --uid-owner ${hcfg.user} -j ${chain} 2>/dev/null \
       || ${iptables} -I OUTPUT -o lo -m owner --uid-owner ${hcfg.user} -j ${chain}
   '';

@@ -16,7 +16,7 @@ from .common import INVALID, Config, ToolError
 
 WORK = "work"
 SCOPES = ("personal", WORK)
-TITLE_MAX, NOTES_MAX, DONE_NOTE_MAX = 200, 4000, 500
+TITLE_MAX, NOTES_MAX, DONE_NOTE_MAX, UPDATE_NOTE_MAX = 200, 4000, 500, 2000
 
 
 class Store(Protocol):
@@ -101,6 +101,62 @@ def listing(store: Store, status: str, scope: str) -> list[dict[str, Any]]:
                 continue
             out.append(_view(t))
     return sorted(out, key=lambda v: (v["due"] or "9999", v["title"]))
+
+
+def _find(store: Store, uid: str, scope: str) -> tuple[icalendar.Calendar, icalendar.Todo]:
+    for ical in store.all():
+        cal = icalendar.Calendar.from_ical(ical)
+        todos = cal.walk("VTODO")
+        if not todos or str(todos[0]["uid"]) != uid:
+            continue
+        if scope == WORK and not _is_work(todos[0]):
+            break  # the same answer as a missing task: work learns nothing about personal ones
+        return cal, todos[0]
+    raise ToolError(f"no such task: {uid}", code=INVALID)
+
+
+def update(
+    store: Store, uid: str, scope: str, source: str, *, title: str | None = None,
+    due: str | None = None, clear_due: bool = False, note: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """Retitle, move or clear the due date, or append a dated note. Never
+    replaces the notes, deletes, or changes scope: a bad edit stays visible."""
+    _scope(scope)
+    if title is None and due is None and not clear_due and not note:
+        raise ToolError("nothing to change: give a title, due, clear_due or note", code=INVALID)
+    if due is not None and clear_due:
+        raise ToolError("give due or clear_due, not both", code=INVALID)
+    if title is not None:
+        title = " ".join(title.split())
+        if not 0 < len(title) <= TITLE_MAX:
+            raise ToolError(f"a title is 1 to {TITLE_MAX} characters", code=INVALID)
+    try:
+        due_date = date.fromisoformat(due) if due is not None else None
+    except ValueError:
+        raise ToolError("due must be YYYY-MM-DD", code=INVALID) from None
+    if note is not None:
+        note = " ".join(note.split())
+        if len(note) > UPDATE_NOTE_MAX:
+            raise ToolError(f"a note is at most {UPDATE_NOTE_MAX} characters", code=INVALID)
+    cal, t = _find(store, uid, scope)
+    if title is not None:
+        t["summary"] = title
+    if due_date is not None or clear_due:
+        t.pop("due", None)
+        if due_date is not None:
+            t.add("due", due_date)
+    if note:
+        stamp = datetime.now(UTC).date().isoformat()
+        who = " ".join(source.split())[:80]
+        t["description"] = f"{t.get('description', '')}\n\n{stamp}, from {who}: {note}".strip()
+    now = datetime.now(UTC)
+    t.pop("last-modified", None)
+    t.add("last-modified", now)
+    t.pop("dtstamp", None)
+    t.add("dtstamp", now)
+    t["sequence"] = int(t.get("sequence", 0)) + 1
+    store.replace(uid, cal.to_ical().decode())
+    return _view(t)
 
 
 def complete(store: Store, uid: str, scope: str, note: str | None = None) -> dict[str, Any]:

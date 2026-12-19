@@ -178,3 +178,39 @@ def test_bad_status():
     with pytest.raises(ToolError) as err:
         tasks.listing(FakeStore(), "all", "personal")
     assert err.value.code == INVALID
+
+
+def test_update_title_due_and_appended_note():
+    s = FakeStore()
+    t = tasks.create(s, "Check the 18TB drive", notes="reseat cables", due="2026-01-08", scope="personal", source="claude")
+    out = tasks.update(s, t["id"], "personal", "hermes", title="Check  the 18TB drive (BIOS)", due="2026-01-10",
+                       note="Owner is away until the 8th.")  # fmt: skip
+    assert out["title"] == "Check the 18TB drive (BIOS)" and out["due"] == "2026-01-10"
+    assert out["notes"].startswith("reseat cables")  # nothing replaced
+    assert out["notes"].rstrip().endswith("from hermes: Owner is away until the 8th.")
+    raw = s.items[t["id"]]
+    assert "SEQUENCE:1" in raw and "LAST-MODIFIED" in raw
+    out = tasks.update(s, t["id"], "personal", "hermes", clear_due=True)
+    assert out["due"] is None and "SEQUENCE:2" in s.items[t["id"]]
+
+
+def test_update_keeps_scope_and_refuses_work_on_personal():
+    s = FakeStore()
+    mine = tasks.create(s, "Private thing", scope="personal", source="c")
+    work = tasks.create(s, "Review doc", scope="work", source="al")
+    with pytest.raises(ToolError) as err:
+        tasks.update(s, mine["id"], "work", "al", title="peek")
+    assert err.value.code == INVALID and "no such task" in str(err.value)
+    assert tasks.update(s, work["id"], "work", "al", note="in progress")["scope"] == "work"
+
+
+@pytest.mark.parametrize("kwargs", [
+    {}, {"title": "  "}, {"title": "x" * 201}, {"due": "soon"}, {"due": "2026-01-01", "clear_due": True},
+    {"note": "x" * 2001},
+])  # fmt: skip
+def test_bad_update(kwargs):
+    s = FakeStore()
+    t = tasks.create(s, "A task", scope="personal", source="c")
+    with pytest.raises(ToolError) as err:
+        tasks.update(s, t["id"], "personal", "c", **kwargs)
+    assert err.value.code == INVALID

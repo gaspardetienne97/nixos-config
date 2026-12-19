@@ -23,6 +23,8 @@ let
   # Watches need changedetection.io (its API key lives in its datastore) and
   # the Telegram alert credentials (each watch notifies through them).
   watching = (config.modules.changedetection.enable or false) && (config.modules.telegramAlerts.enable or false);
+  # The owner's documents (modules/system/paperless.nix), as its `sba` user.
+  documents = config.modules.paperless.enable or false;
 
   # One Authentik provider per scope (authentik-blueprints.nix pins their
   # client ids). Each id is tied to its own issuer, so a token from one
@@ -69,6 +71,11 @@ let
     SB_WATCH_DB_FILE = "%d/changedetection-db";
     SB_ALERT_TOKEN_FILE = "%d/alert-token";
     SB_ALERT_CHAT_FILE = "%d/alert-chat";
+  }
+  // lib.optionalAttrs documents {
+    SB_PAPERLESS_URL = "http://127.0.0.1:${toString config.services.paperless.port}";
+    SB_PAPERLESS_TOKEN_FILE = "%d/paperless-token";
+    SB_PAPERLESS_LINK = "https://${config.services.paperless.domain}";
   }
   // lib.optionalAttrs (officeAccounts != [ ]) {
     SB_OFFICE_STATE = "/var/lib/${officeState}";
@@ -148,7 +155,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
       "sba-init.service"
       "network-online.target"
     ]
-    ++ lib.optional watching "changedetection-io.service";
+    ++ lib.optional watching "changedetection-io.service"
+    ++ lib.optional documents "paperless-setup.service";
     requires = [ "sba-init.service" ];
     wants = [ "network-online.target" ];
     environment = env;
@@ -172,7 +180,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
             "changedetection-db:${config.services.changedetection-io.datastorePath}/changedetection.json"
             "alert-token:${config.sops.secrets."alerts/telegram_bot_token".path}"
             "alert-chat:${config.sops.secrets."alerts/telegram_chat_id".path}"
-          ];
+          ]
+          ++ lib.optional documents "paperless-token:${config.sops.secrets."sba/paperless_token".path}";
         ProtectSystem = "strict";
         PrivateTmp = true;
         NoNewPrivileges = true;

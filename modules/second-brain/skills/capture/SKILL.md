@@ -238,6 +238,10 @@ one line per note and its `undo` line.
   `--notes '<details>'`). Reply `Task added: <title>` (and the due date).
 - **Done with a task** → `sba-task list`, find it by title (ask if two fit), then
   `sba-task done '<id>'` (`--note '<how it went>'` if they said). Reply `Done: <title>`.
+- **Change a task** ("push X to Friday", "add to X: …", "rename X") → `sba-task list`,
+  find it (ask if two fit), then `sba-task update '<id>'` with `--due YYYY-MM-DD`,
+  `--clear-due`, `--title '<new title>'` or `--note '<what to add>'` (appended, dated;
+  existing notes stay). Reply `Updated: <title>` and what changed.
 - **"Add X to my <list>"** → `sba-write list '<List name>' '<item>'` (`--note '<detail>'`),
   then `sba-commit 'List: <List name> + <item>'`. `duplicate: true` → say it was
   already there (no commit). Reply `Added to <list>: <item>` and the undo line.

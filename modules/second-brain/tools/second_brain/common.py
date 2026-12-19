@@ -72,6 +72,10 @@ class Config:
     watch_db_file: Path | None = None  # changedetection's datastore (its API key), a credential
     alert_token_file: Path | None = None  # Telegram bot token, for watch notifications
     alert_chat_file: Path | None = None
+    paperless_url: str = "http://127.0.0.1:28981"
+    paperless_token_file: Path | None = None  # the `sba` user's API token, a credential
+    paperless_link: str = ""  # https://docs.<domain>, for links the owner can open
+    image_dir: Path = Path("/var/lib/hermes/.hermes/cache/images")  # Telegram photos
 
     @property
     def git_dir(self) -> Path:
@@ -132,6 +136,10 @@ def config() -> Config:
         watch_db_file=_path_env("SB_WATCH_DB_FILE"),
         alert_token_file=_path_env("SB_ALERT_TOKEN_FILE"),
         alert_chat_file=_path_env("SB_ALERT_CHAT_FILE"),
+        paperless_url=env("SB_PAPERLESS_URL", "http://127.0.0.1:28981"),
+        paperless_token_file=_path_env("SB_PAPERLESS_TOKEN_FILE"),
+        paperless_link=env("SB_PAPERLESS_LINK", ""),
+        image_dir=Path(env("SB_IMAGE_DIR", "/var/lib/hermes/.hermes/cache/images")),
     )
 
 

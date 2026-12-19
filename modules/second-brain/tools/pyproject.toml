@@ -29,6 +29,7 @@ sba-calendar = "second_brain.cli:calendar_main"
 sba-mail = "second_brain.cli:mail_main"
 sba-source = "second_brain.cli:source_main"
 sba-watch = "second_brain.cli:watch_main"
+sba-docs = "second_brain.cli:docs_main"
 sba-lint = "second_brain.cli:lint_main"
 
 [tool.setuptools.packages.find]

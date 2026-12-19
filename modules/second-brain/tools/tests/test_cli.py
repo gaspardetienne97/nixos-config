@@ -43,7 +43,7 @@ def tracked(cfg):
 def test_every_console_script_resolves_to_a_cli_function():
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
-    assert len(scripts) == 22
+    assert len(scripts) == 23
     for name, target in scripts.items():
         module, func = target.split(":")
         assert module == "second_brain.cli", name
@@ -514,7 +514,12 @@ def test_task_cli_through_the_local_socket(monkeypatch, capsys, cfg, tmp_path):
         assert code == 0 and out["title"] == "Call the luthier" and out["scope"] == "personal", out
         code, out = run(monkeypatch, capsys, cfg, ["sba-task", "list"])
         assert [x["title"] for x in out["tasks"]] == ["Call the luthier"]
-        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "done", out["tasks"][0]["id"], "--note", "booked"])
+        tid = out["tasks"][0]["id"]
+        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "update", tid, "--due", "2026-12-21", "--note", "moved"])
+        assert code == 0 and out["due"] == "2026-12-21" and out["notes"].endswith("moved"), out
+        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "update", tid, "--clear-due"])
+        assert code == 0 and out["due"] is None, out
+        code, out = run(monkeypatch, capsys, cfg, ["sba-task", "done", tid, "--note", "booked"])
         assert code == 0 and out["done"] is True
         code, out = run(monkeypatch, capsys, cfg, ["sba-task", "add", "x", "--due", "tomorrow"])
         assert code == 1 and "YYYY-MM-DD" in out["error"]
@@ -538,3 +543,20 @@ def test_write_list(monkeypatch, capsys, cfg):
     assert out["duplicate"] is True
     text = vault.current(cfg, "30-Resources/Lists/Date places.md")
     assert "- [ ] Bar Mercurio — tiny (" in text and ", hermes)" in text
+
+
+def test_docs_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
+    from second_brain import mcp_local
+
+    calls = []
+    monkeypatch.setenv("SB_MCP_SOCKET", "/run/sba/mcp/hermes.sock")
+    monkeypatch.setattr(mcp_local, "call", lambda sock, tool, args: calls.append((tool, args)) or {"ok": tool})
+    code, out = run(monkeypatch, capsys, cfg, ["sba-docs", "search", "passport", "--tag", "Identity", "--after", "2025-01-01"])
+    assert code == 0 and out == {"documents": {"ok": "docs_search"}}
+    assert calls[-1] == ("docs_search", {"query": "passport", "limit": 10, "tag": "Identity", "after": "2025-01-01"})
+    run(monkeypatch, capsys, cfg, ["sba-docs", "read", "12", "--page", "2"])
+    assert calls[-1] == ("docs_read", {"id": 12, "page": 2})
+    run(monkeypatch, capsys, cfg, ["sba-docs", "update", "12", "--tags", "Tax, IRS ,", "--access", "shared"])
+    assert calls[-1] == ("docs_update", {"id": 12, "access": "shared", "tags": ["Tax", "IRS"]})
+    run(monkeypatch, capsys, cfg, ["sba-docs", "file", "/var/lib/hermes/.hermes/cache/images/x.jpg", "--title", "Lease"])
+    assert calls[-1] == ("docs_file", {"path": "/var/lib/hermes/.hermes/cache/images/x.jpg", "title": "Lease", "access": "personal"})

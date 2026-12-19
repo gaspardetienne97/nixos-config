@@ -137,6 +137,22 @@ let
       ];
     };
   }
+  # client_secret is !Env PAPERLESS_OIDC_SECRET, from sops
+  # paperless/oidc_secret through paperless.nix's authentik-paperless.env.
+  // lib.optionalAttrs (config.modules.paperless.enable or false) {
+    paperless = {
+      appName = "Paperless";
+      # django-allauth's OpenID Connect callback; "authentik" is the
+      # provider_id in PAPERLESS_SOCIALACCOUNT_PROVIDERS (paperless.nix).
+      redirectUris = [ "${url services.paperless}/accounts/oidc/authentik/login/callback/" ];
+      clientId = "paperless";
+      clientSecretEnv = "PAPERLESS_OIDC_SECRET";
+      grantTypes = [
+        "authorization_code"
+        "refresh_token"
+      ];
+    };
+  }
   // lib.optionalAttrs (config.modules.secondBrain.enable && config.modules.secondBrain.mcp.enable) (
     let
       # MCP clients sign in through these. The apps call back to their own

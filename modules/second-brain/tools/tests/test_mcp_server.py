@@ -15,7 +15,7 @@ pytestmark = pytest.mark.anyio
 
 TOOLS = {
     "briefing", "search", "read", "recent", "lists", "remember", "add_to_list", "capture", "dump",
-    "add_task", "list_tasks", "complete_task", "undo",
+    "add_task", "list_tasks", "update_task", "complete_task", "undo",
 }  # fmt: skip
 
 
@@ -50,6 +50,33 @@ async def test_office_tools_stay_on_the_local_socket(cfg, tmp_path):
     public = mcp_server.build(cfg, local=False, issuer="https://auth.test", public_url="https://mcp.test/mcp")
     async with Client(public) as client:
         assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+
+
+async def test_docs_tools_when_paperless_is_configured(cfg, tmp_path, monkeypatch):
+    tok = tmp_path / "paperless-token"
+    tok.write_text("t0ken")
+    cfg = replace(cfg, paperless_token_file=tok, paperless_link="https://docs.test",
+                  document_dir=tmp_path / "documents", image_dir=tmp_path / "images")  # fmt: skip
+    shared = {"docs_search", "docs_read", "docs_update"}
+    async with Client(mcp_server.build(cfg, local=True)) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS | shared | {"docs_file"}
+        (tmp_path / "documents").mkdir(exist_ok=True)
+        outside = tmp_path / "secret.pdf"
+        outside.write_bytes(b"%PDF")
+        for path in (str(outside), str(tmp_path / "documents" / ".." / "secret.pdf"), "/etc/passwd"):
+            r = await client.call_tool("docs_file", {"path": path})
+            assert r.is_error and "only files the owner sent" in text_of(r)
+        sent = tmp_path / "images" / "photo.jpg"
+        sent.parent.mkdir(exist_ok=True)
+        sent.write_bytes(b"\xff\xd8")
+        uploads = []
+        monkeypatch.setattr(mcp_server.paperless.Paperless, "file", lambda self, path, *a: uploads.append(path) or {"task_id": "t"})
+        r = await client.call_tool("docs_file", {"path": str(sent)})
+        assert not r.is_error, text_of(r)
+        assert uploads == [sent.resolve()]
+    public = mcp_server.build(cfg, local=False, issuer="https://auth.test", public_url="https://mcp.test/mcp")
+    async with Client(public) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS | shared
 
 
 async def test_errors_reach_the_client_with_their_message(cfg):
