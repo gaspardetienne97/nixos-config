@@ -152,3 +152,36 @@ Nextcloud mount exists.
 Sign in through Authentik; a scan through Nextcloud `/Paperless`; a PDF to
 Astrid "file this"; AI tags appear; a work client cannot see a personal
 document and can see a shared one; mail accounts added in the UI (owner).
+
+## As built (2026-12-18)
+
+Tasks 1–6 done on `documents` (`ed7942c`…`454495e`), deployed and merged;
+Task 7 accepted by the owner except mail accounts (added later, in the UI).
+Changes from the plan:
+
+- **OIDC client is confidential, with PKCE** (the plan said public). Same
+  pattern as the personal website: sops `paperless/oidc_secret` feeds both
+  Paperless's environment file and an extra `EnvironmentFile` on the
+  Authentik units, so `authentik_env` is never rewritten.
+- **Provider JSON must be quoted.** `paperless-manage` sources its
+  environment file in bash, which stripped the JSON's double quotes;
+  `paperless-setup` then failed and printed the value, client secret
+  included, so the secret was rotated.
+- **`PAPERLESS_ALLOWED_HOSTS` includes `127.0.0.1,localhost`**: sba-mcp calls
+  the API on loopback and was refused.
+- **Intake.** The consume dir is `/var/lib/paperless-consume`
+  (`paperless:paperless-inbox`, 2770), mounted into Nextcloud at `/Paperless`
+  as local external storage; a oneshot rescans it, since Paperless deletes
+  what it consumes. The consumer is recursive.
+- **Also on this branch:** `update_task` for every agent (`3ef71a4`).
+
+Operational notes from the first bulk import (~220 documents from the old
+transfer folders and Google Drive):
+
+- Move folders into the consume dir atomically (copy to a `.tmp` sibling,
+  then `mv`), or the consumer picks up half-written files.
+- Duplicates are detected by checksum only; the same document saved twice
+  (e.g. re-exported from Google Docs) is imported twice.
+- AI suggestions run as queued `apply_ai_suggestions` tasks behind the
+  consume tasks, about 5 minutes per document on qwen3.5:4b, so titles and
+  tags lag a large import by hours.

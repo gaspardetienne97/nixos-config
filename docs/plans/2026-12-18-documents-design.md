@@ -1,6 +1,6 @@
 # Documents: Paperless-ngx with local AI and assistant access
 
-Date: 2026-12-18. Status: design agreed, not built.
+Date: 2026-12-18. Status: built and deployed; see the plan's "As built".
 
 ## Goal
 
