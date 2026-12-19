@@ -158,6 +158,28 @@ in
           inherit (cfg) port;
           path = "/metrics/";
         };
+        rules = [
+          {
+            # Signed out (refresh failed: "re-login required"), rate limited,
+            # or OpenAI down. Requests then fail or crawl on the fallback.
+            alert = "ChatGPTFailing";
+            expr = ''sum(increase(litellm_deployment_failure_responses_total{requested_model="chatgpt"}[15m])) >= 3 or sum(increase(litellm_proxy_failed_requests_metric_total{requested_model="chatgpt"}[15m])) >= 3'';
+            labels.severity = "warning";
+            annotations = {
+              summary = "ChatGPT requests through the LLM gateway are failing";
+              description = "journalctl -u litellm. If it says re-login required: sudo chatgpt-login (over SSH). Otherwise likely a Plus rate limit or an OpenAI outage.";
+            };
+          }
+          {
+            alert = "LLMGatewayOnFallback";
+            expr = ''sum(increase(litellm_deployment_successful_fallbacks_total{requested_model="chatgpt"}[30m])) >= 5'';
+            labels.severity = "warning";
+            annotations = {
+              summary = "Sure, Paperless and Nextcloud are running on the slow local model";
+              description = "ChatGPT keeps failing over to hermes-local. journalctl -u litellm.";
+            };
+          }
+        ];
       };
     };
   };

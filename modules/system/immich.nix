@@ -11,6 +11,7 @@
       monitoring = {
         units = [ "immich-server" "immich-machine-learning" "redis-immich" ];
         probe.path = "/api/server/ping";
+        probe.host = "[::1]"; # Immich listens on IPv6 loopback only
       };
       displayName = "Immich";
       subdomain = "photos";
