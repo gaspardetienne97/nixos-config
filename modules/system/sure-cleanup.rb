@@ -23,6 +23,7 @@ vault_names = [ "Roth IRA", "Emergency Fund", "Car", "Travel", "Taxes" ]
 vaults = vault_names.to_h { |n| [ n.downcase, named.(n).find { |a| a.accountable_type == "Depository" } ] }.compact
 cards = accounts.select { |a| a.accountable_type == "CreditCard" }
 chase_cards = cards.select { |a| a.name == "CREDIT CARD" }
+capital_one_cards = cards.select { |a| a.name.casecmp?("VentureOne") }
 sofi_savings = named.("SoFi Savings").first
 sofi_family = ([ sofi, sofi_savings ] + vaults.values).compact
 checking = [ sofi, chase_checking ].compact
@@ -45,13 +46,15 @@ expected = lambda do |entry|
   elsif acct == sofi
     if name.include?("CHASE CREDIT CRD")
       chase_cards
+    elsif name == "CAPITAL ONE" && capital_one_cards.any?
+      capital_one_cards
     elsif name.include?("JPMORGAN CHASE")
       [ chase_checking ].compact
     end
   elsif acct == chase_checking
     [ sofi ] if name.match?(/\ATO CHECKING .*5128/)
   elsif cards.include?(acct)
-    checking if name.match?(/AUTOMATIC PAYMENT|PAYMENT THANK|THANK YOU/)
+    checking if name.match?(/AUTOMATIC PAYMENT|AUTOPAY PYMT|PAYMENT THANK|THANK YOU/)
   end
 end
 
