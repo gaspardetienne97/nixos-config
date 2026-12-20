@@ -75,6 +75,9 @@ class Config:
     paperless_url: str = "http://127.0.0.1:28981"
     paperless_token_file: Path | None = None  # the `sba` user's API token, a credential
     paperless_link: str = ""  # https://docs.<domain>, for links the owner can open
+    tandoor_url: str = ""
+    tandoor_token_file: Path | None = None
+    tandoor_link: str = ""
     sure_url: str = "http://127.0.0.1:3010"
     sure_key_file: Path | None = None  # the owner's Sure API key for the assistant, a credential
     sure_link: str = ""  # https://finance.<domain>
@@ -143,6 +146,9 @@ def config() -> Config:
         paperless_url=env("SB_PAPERLESS_URL", "http://127.0.0.1:28981"),
         paperless_token_file=_path_env("SB_PAPERLESS_TOKEN_FILE"),
         paperless_link=env("SB_PAPERLESS_LINK", ""),
+        tandoor_url=env("SB_TANDOOR_URL", ""),
+        tandoor_token_file=_path_env("SB_TANDOOR_TOKEN_FILE"),
+        tandoor_link=env("SB_TANDOOR_LINK", ""),
         sure_url=env("SB_SURE_URL", "http://127.0.0.1:3010"),
         sure_key_file=_path_env("SB_SURE_KEY_FILE"),
         sure_link=env("SB_SURE_LINK", ""),

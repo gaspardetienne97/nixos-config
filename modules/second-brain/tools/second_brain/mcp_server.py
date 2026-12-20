@@ -32,7 +32,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import api, finance, mail, paperless, tasks, watches
+from . import api, finance, mail, paperless, tandoor, tasks, watches
 from .common import INVALID, Config, ToolError, config
 
 WRITES_PER_10_MIN = 60
@@ -216,6 +216,21 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
         def watch_remove(uuid: str) -> dict[str, Any]:
             """Stop watching a page (id from watch_list)."""
             return watcher.remove(uuid)
+
+    if local and cfg.tandoor_token_file:
+        recipes = tandoor.Tandoor(cfg.tandoor_url, cfg.tandoor_token_file, cfg.tandoor_link)
+
+        @app.tool()
+        @_errors
+        def recipes_search(query: str = "", limit: int = 10) -> list[dict[str, Any]]:
+            """Search the owner's saved Tandoor recipes."""
+            return recipes.search(query, limit)
+
+        @app.tool()
+        @_errors
+        def recipes_read(id: int) -> dict[str, Any]:  # noqa: A002
+            """Read ingredients and instructions for a Tandoor recipe by search result ID."""
+            return recipes.read(id)
 
     if cfg.paperless_token_file:
         docs = paperless.Paperless(cfg.paperless_url, cfg.paperless_token_file, cfg.paperless_link)

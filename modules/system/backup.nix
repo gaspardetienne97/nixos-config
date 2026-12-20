@@ -53,6 +53,8 @@ let
     "/var/lib/firefly-iii"
     "/var/lib/authentik"
     "/var/lib/grafana"
+    "/var/lib/tandoor-recipes"
+    "/var/lib/tandoor-secrets"
     "/var/lib/prometheus"
     "/var/lib/loki"
     # Woodshed's MuseScore scores (modules.website.scores.dir): the only

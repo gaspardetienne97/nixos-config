@@ -626,6 +626,26 @@ def docs_main() -> None:
     run_cli(run)
 
 
+def recipes_main() -> None:
+    p = _Parser(prog="sba-recipes", description="The owner's recipes in Tandoor.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    find = sub.add_parser("search")
+    find.add_argument("query", nargs="?", default="")
+    find.add_argument("--limit", type=int, default=10)
+    read = sub.add_parser("read")
+    read.add_argument("id", type=int)
+    args = p.parse_args()
+
+    from . import mcp_local
+
+    if args.cmd == "search":
+        run_cli(lambda: {"recipes": mcp_local.call(
+            config().mcp_socket, "recipes_search", {"query": args.query, "limit": args.limit},
+        )})
+    else:
+        run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_read", {"id": args.id}))
+
+
 def lint_main() -> None:
     _Parser(prog="sba-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
 

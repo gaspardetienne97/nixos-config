@@ -25,6 +25,8 @@ let
   watching = (config.modules.changedetection.enable or false) && (config.modules.telegramAlerts.enable or false);
   # The owner's documents (modules/system/paperless.nix), as its `sba` user.
   documents = config.modules.paperless.enable or false;
+  recipes = config.modules.tandoor.enable or false;
+  tandoorToken = "/var/lib/tandoor-secrets/hermes-token";
   # The owner's money (modules/system/sure.nix), with the API key sure-sba-key registers.
   money = config.modules.sure.enable or false;
 
@@ -78,6 +80,11 @@ let
     SB_PAPERLESS_URL = "http://127.0.0.1:${toString config.services.paperless.port}";
     SB_PAPERLESS_TOKEN_FILE = "%d/paperless-token";
     SB_PAPERLESS_LINK = "https://${config.services.paperless.domain}";
+  }
+  // lib.optionalAttrs recipes {
+    SB_TANDOOR_URL = "http://127.0.0.1:${toString config.services.tandoor-recipes.port}";
+    SB_TANDOOR_TOKEN_FILE = "%d/tandoor-token";
+    SB_TANDOOR_LINK = "https://${config.homelab.services.tandoor.subdomain}.${domain}";
   }
   // lib.optionalAttrs money {
     SB_SURE_URL = "http://${config.modules.sure.apiAddress}";
@@ -156,6 +163,28 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
       restartUnits = [ "sba-mcp.service" ];
     });
 
+  systemd.tmpfiles.rules = lib.optionals recipes [
+    "d /var/lib/tandoor-secrets 0700 root root -"
+    "f ${tandoorToken} 0600 root root -"
+  ];
+
+  environment.systemPackages = lib.optional recipes (pkgs.writeShellScriptBin "tandoor-hermes-token" ''
+    set -eu
+    [ "$(id -u)" = 0 ] || { echo 'Run as root: sudo tandoor-hermes-token' >&2; exit 1; }
+    umask 077
+    read -rs -p 'Paste a Tandoor read-only API token: ' token
+    printf '\n'
+    [[ "$token" =~ ^tda_[a-f0-9_]+$ ]] || { echo 'Expected a Tandoor API token starting with tda_.' >&2; exit 1; }
+    printf 'Authorization: Bearer %s\n' "$token" |
+      ${pkgs.curl}/bin/curl --fail --silent --show-error --max-time 15 -H @- \
+        -o /dev/null '${env.SB_TANDOOR_URL}/api/recipe/?page_size=1'
+    tokenFile=$(mktemp '${tandoorToken}.XXXXXX')
+    trap 'rm -f "$tokenFile"' EXIT
+    printf '%s\n' "$token" > "$tokenFile"
+    mv "$tokenFile" ${tandoorToken}
+    systemctl restart sba-mcp.service
+  '');
+
   systemd.services.sba-mcp = {
     description = "Second Brain Assistant: the vault for every agent (MCP)";
     wantedBy = [ "multi-user.target" ];
@@ -191,6 +220,7 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
             "alert-chat:${config.sops.secrets."alerts/telegram_chat_id".path}"
           ]
           ++ lib.optional documents "paperless-token:${config.sops.secrets."sba/paperless_token".path}"
+          ++ lib.optional recipes "tandoor-token:${tandoorToken}"
           ++ lib.optionals money [
             "sure-key:/var/lib/sure/secrets/sba-api-key"
             "sure-mcp-token:/var/lib/sure/secrets/mcp-token"

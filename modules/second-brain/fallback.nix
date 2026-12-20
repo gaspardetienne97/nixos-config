@@ -9,8 +9,8 @@
 # Hermes otherwise has no loopback access (SSRF guard: its terminal tool has
 # curl), so it reaches Ollama through a Caddy listener that passes only the
 # read and chat endpoints (no pull, delete, create or push), and an iptables
-# rule limits the hermes user on loopback to that port, changedetection's and
-# Paperless's (both for sba-mcp, same user; Paperless's API needs a token).
+# rule limits the Hermes user on loopback to this port and the APIs used by
+# sba-mcp, which runs as the same user.
 {
   config,
   lib,
@@ -26,8 +26,8 @@ let
   model = "hermes-local";
   numCtx = 65536;
   changedetectionPort = config.services.changedetection-io.port or 5000;
-  # sba-mcp (same user) calls Paperless's API with the sba token.
-  paperlessPorts = lib.optional (config.modules.paperless.enable or false) config.services.paperless.port;
+  mcpPorts = lib.optional (config.modules.paperless.enable or false) config.services.paperless.port
+    ++ lib.optional (config.modules.tandoor.enable or false) config.services.tandoor-recipes.port;
   chain = "sba-loopback";
   iptables = "${pkgs.iptables}/bin/iptables";
 in
@@ -104,7 +104,7 @@ lib.mkIf (cfg.enable && (config.modules.ollama.enable or false)) {
   # rest of 127.0.0.0/8, ::1, the LAN and the tailnet out)...
   systemd.services.hermes-agent.serviceConfig.IPAddressAllow = [ "127.0.0.1/32" ];
 
-  # ...and here narrowed to the two ports the hermes user needs on loopback.
+  # ...and here narrowed to the ports the Hermes user needs on loopback.
   # Replies to inbound connections (Caddy -> sba-mcp) are ESTABLISHED.
   networking.firewall.extraCommands = ''
     ${iptables} -N ${chain} 2>/dev/null || true
@@ -112,7 +112,7 @@ lib.mkIf (cfg.enable && (config.modules.ollama.enable or false)) {
     ${iptables} -A ${chain} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
     ${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString proxyPort} -j ACCEPT
     ${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString changedetectionPort} -j ACCEPT
-    ${lib.concatMapStrings (port: "${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString port} -j ACCEPT\n") paperlessPorts}    ${iptables} -A ${chain} -j REJECT
+    ${lib.concatMapStrings (port: "${iptables} -A ${chain} -p tcp -d 127.0.0.1 --dport ${toString port} -j ACCEPT\n") mcpPorts}    ${iptables} -A ${chain} -j REJECT
     ${iptables} -C OUTPUT -o lo -m owner --uid-owner ${hcfg.user} -j ${chain} 2>/dev/null \
       || ${iptables} -I OUTPUT -o lo -m owner --uid-owner ${hcfg.user} -j ${chain}
   '';

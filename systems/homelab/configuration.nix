@@ -30,6 +30,7 @@
     ../../modules/system/nextcloud.nix
     ../../modules/system/nixarr.nix
     ../../modules/system/grimmory.nix
+    ../../modules/system/tandoor.nix
     ../../modules/system/navidrome.nix
     ../../modules/system/immich.nix
     ../../modules/system/personal-website.nix
@@ -127,6 +128,7 @@
       grimmory.enable = true;
       grimmory.settingsSync.enable = true;
       grimmory.oidc.enable = true;
+      tandoor.enable = true;
       navidrome.enable = true;
       immich.enable = true;
       website = {
