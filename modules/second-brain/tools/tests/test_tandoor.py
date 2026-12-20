@@ -3,7 +3,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from second_brain import tandoor
+from second_brain import common, tandoor
 from second_brain.common import INVALID, ToolError
 
 BASE = "http://127.0.0.1:8785"
@@ -46,6 +46,9 @@ class FakeTandoor:
         if (method, parts.path) == ("POST", "/api/recipe-from-source/"):
             if json["url"].endswith("/broken"):
                 return _Resp(400, {"error": True, "msg": "No usable data could be found."})
+            if json["url"].endswith("/guarded") and "data" not in json:
+                return _Resp(400, {"error": True, "msg": "The requested page could not be loaded. The server returned 403."})
+            self.data = json.get("data")
             return _Resp(200, self.scrape)
         if (method, parts.path) == ("POST", "/api/recipe/"):
             return _Resp(201, {"id": 42, **json})
@@ -79,7 +82,10 @@ def test_import_saves_the_scraped_recipe_and_its_picture(tan):
     assert methods == [("POST", "/api/recipe-from-source/"), ("POST", "/api/recipe/"), ("PUT", "/api/recipe/42/image/")]
     assert fake.calls[0][2] == {"url": PAGE}
     assert fake.user_agent.startswith("Mozilla/")  # Tandoor fetches the page with it
-    assert fake.calls[1][2] == fake.scrape["recipe"]  # exactly what Tandoor parsed
+    saved = fake.calls[1][2]  # what Tandoor parsed, with the order numbers it requires
+    assert saved["name"] == "Lentil soup" and saved["steps"][0]["order"] == 0
+    assert saved["steps"][0]["ingredients"][0]["order"] == 0
+    assert "order" not in fake.scrape["recipe"]["steps"][0]  # the parse itself is left alone
     assert fake.calls[2][3] == {"image_url": (None, "https://cooking.example.com/soup.jpg")}
 
 
@@ -133,3 +139,30 @@ def test_no_token_yet(tmp_path, monkeypatch):
 def test_scraped_recipe_json_round_trips():
     # The scrape result is passed through unchanged; keep it JSON-serialisable.
     json.dumps(FakeTandoor().scrape)
+
+
+def test_a_site_that_blocks_tandoor_is_fetched_here_and_parsed(tan, monkeypatch):
+    t, fake = tan
+    agents = []
+
+    def fetch(url, max_bytes, user_agent=None):
+        agents.append(user_agent)
+        if user_agent.startswith("Mozilla/5.0 (X11; Linux x86_64; rv"):
+            raise ToolError("fetch failed: 403")  # this site refuses browsers
+        return common.Fetched(body=b"<html>50% off lentils</html>", content_type="text/html", final_url=url, encoding="utf-8")
+
+    monkeypatch.setattr(tandoor.common, "fetch", fetch)
+    url = "https://cooking.example.com/guarded"
+    out = t.import_url(url)
+    assert out["imported"] is True and out["source"] == url
+    assert agents == [tandoor.FETCH_AGENTS[0], "curl/8.11.1"]  # tried in order, stopped at the first served
+    assert fake.data == "%3Chtml%3E50%25%20off%20lentils%3C/html%3E"  # quoted: Tandoor unquotes it
+    assert fake.calls[2][2]["source_url"] == url
+
+
+def test_a_site_that_refuses_everyone_is_reported(tan, monkeypatch):
+    t, fake = tan
+    monkeypatch.setattr(tandoor.common, "fetch", lambda *a, **k: (_ for _ in ()).throw(ToolError("fetch failed: 403")))
+    with pytest.raises(ToolError, match="refused the server"):
+        t.import_url("https://cooking.example.com/guarded")
+    assert [p for _, p, _, _ in fake.calls] == ["/api/recipe-from-source/"]

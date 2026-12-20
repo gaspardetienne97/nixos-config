@@ -1,13 +1,56 @@
 """The owner's recipes through Tandoor's scoped REST API: search, read, and
 import from a web page (Tandoor's own importer does the scraping)."""
 
+import copy
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import requests
 
+from . import common
 from .common import INVALID, ToolError
+
+# The clients tried, in order, when a site refuses Tandoor's own fetch.
+FETCH_AGENTS = (
+    "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    "curl/8.11.1",
+    common.USER_AGENT,
+)
+PAGE_MAX_BYTES = 8 * 2**20
+
+
+def _blocked(body: dict[str, Any]) -> bool:
+    """Tandoor's "could not be loaded / returned 403" answer: the site, not the page, failed."""
+    msg = body.get("msg")
+    return bool(body.get("error")) and isinstance(msg, str) and (
+        "could not be loaded" in msg or "Connection Refused" in msg
+    )
+
+
+def _fetch_page(url: str) -> str | None:
+    """The page's HTML from the first client the site serves; None if it refuses them all."""
+    for agent in FETCH_AGENTS:
+        try:
+            page = common.fetch(url, PAGE_MAX_BYTES, user_agent=agent)
+        except ToolError:
+            continue
+        if "html" in page.content_type or not page.content_type:
+            return page.body.decode(page.encoding or "utf-8", errors="replace")
+    return None
+
+
+def _numbered(recipe: dict[str, Any]) -> dict[str, Any]:
+    """Tandoor's parser leaves step and ingredient `order` null and its create
+    endpoint refuses null; number them as its web importer does."""
+    recipe = copy.deepcopy(recipe)
+    for i, step in enumerate(recipe.get("steps") or []):
+        if step.get("order") is None:
+            step["order"] = i
+        for j, ingredient in enumerate(step.get("ingredients") or []):
+            if ingredient.get("order") is None:
+                ingredient["order"] = j
+    return recipe
 
 IMPORT_TIMEOUT = 60  # Tandoor fetches and parses the page itself
 # Tandoor fetches the page with the caller's User-Agent; recipe sites refuse
@@ -96,6 +139,19 @@ class Tandoor:
         ]
         return {**self._summary(recipe), "steps": steps}
 
+    def _parse(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Tandoor's importer: {"url"} fetches the page itself, {"url", "data"} parses given HTML."""
+        response = self._call("POST", "recipe-from-source/", json=payload, timeout=IMPORT_TIMEOUT)
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if response.status_code != 200 and not body.get("error"):
+            body = {"error": True, "msg": f"HTTP {response.status_code}"}
+        return body
+
     def import_url(self, url: str, again: bool = False) -> dict[str, Any]:
         """Save the recipe on a web page (or a YouTube video) into Tandoor.
         A page already imported is not saved twice unless `again`."""
@@ -104,12 +160,18 @@ class Tandoor:
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise ToolError("Give the recipe's http(s) link.", code=INVALID)
 
-        found = self._call("POST", "recipe-from-source/", json={"url": url}, timeout=IMPORT_TIMEOUT)
-        try:
-            body = found.json()
-        except ValueError:
-            body = {}
-        if found.status_code != 200 or body.get("error") or not body.get("recipe"):
+        body = self._parse({"url": url})
+        if _blocked(body):
+            # The site refused Tandoor's fetch. Sites block different clients
+            # (Budget Bytes refuses browser UAs, Allrecipes refuses curl), so
+            # fetch the page here with each in turn and let Tandoor parse it.
+            html = _fetch_page(url)
+            if html is None:
+                raise ToolError("The recipe site refused the server's requests (bot protection), so nothing was imported.")
+            body = self._parse({"url": url, "data": quote(html)})  # Tandoor unquotes `data`
+            if body.get("recipe"):
+                body["recipe"]["source_url"] = url  # parsed from HTML, Tandoor does not know the page
+        if body.get("error") or not body.get("recipe"):
             msg = body.get("msg") if isinstance(body.get("msg"), str) else None
             raise ToolError(f"Tandoor could not read a recipe from that page{': ' + msg if msg else ''}.")
 
@@ -123,7 +185,7 @@ class Tandoor:
                 ],
             }
 
-        recipe = body["recipe"]
+        recipe = _numbered(body["recipe"])
         created = self._json(self._call("POST", "recipe/", json=recipe, timeout=IMPORT_TIMEOUT), 200, 201)
 
         image = recipe.get("image_url") or next(iter(body.get("images") or []), None)

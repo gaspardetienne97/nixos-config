@@ -275,7 +275,7 @@ def _require_public(host: str, port: int) -> None:
         raise ToolError(f"fetch failed: {host} has no addresses")
 
 
-def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
+def _request(method: str, url: str, user_agent: str | None = None, **kwargs: Any) -> requests.Response:
     """One request, following up to MAX_REDIRECTS redirects by hand, each hop checked."""
     for _ in range(MAX_REDIRECTS + 1):
         prepared, host, port = _connect_target(url)
@@ -283,7 +283,7 @@ def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
         resp = requests.request(
             method,
             prepared,
-            headers={"User-Agent": USER_AGENT, "Accept-Language": "en;q=1.0, *;q=0.5"},
+            headers={"User-Agent": user_agent or USER_AGENT, "Accept-Language": "en;q=1.0, *;q=0.5"},
             timeout=HTTP_TIMEOUT,
             allow_redirects=False,
             **kwargs,
@@ -296,10 +296,10 @@ def _request(method: str, url: str, **kwargs: Any) -> requests.Response:
     raise ToolError(f"too many redirects (more than {MAX_REDIRECTS})")
 
 
-def fetch(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES) -> Fetched:
-    """GET with a browser-ish UA, redirects followed, public addresses only, and a size cap."""
+def fetch(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES, user_agent: str | None = None) -> Fetched:
+    """GET with a browser-ish UA (or `user_agent`), redirects followed, public addresses only, and a size cap."""
     try:
-        with _request("GET", url, stream=True) as resp:
+        with _request("GET", url, user_agent=user_agent, stream=True) as resp:
             resp.raise_for_status()
             chunks, size = [], 0
             for chunk in resp.iter_content(64 * 1024):
