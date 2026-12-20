@@ -127,11 +127,22 @@ in
       serviceConfig.EnvironmentFile = [ "/var/lib/tandoor-secrets/django.env" ]
         ++ lib.optional gateway.enable "/run/llm-gateway/tandoor.env";
       # The owner's account appears on their first visit through Authentik; the
-      # next start makes it superuser (no-op until then).
+      # next start makes it superuser and, since remote-user accounts skip
+      # Tandoor's sign-up (where a space is made) and every API call needs one,
+      # gives it its own space as the setup page would. No-op until then.
       preStart = lib.mkAfter (lib.optionalString (cfg.ownerUsername != null) ''
         ${config.services.tandoor-recipes.package}/bin/tandoor-recipes shell -c ${lib.escapeShellArg ''
           from django.contrib.auth.models import User
-          User.objects.filter(username="${cfg.ownerUsername}").update(is_superuser=True, is_staff=True)
+          from django_scopes import scopes_disabled
+          from cookbook.helper.permission_helper import create_space_for_user
+
+          with scopes_disabled():
+              owner = User.objects.filter(username="${cfg.ownerUsername}").first()
+              if owner:
+                  User.objects.filter(pk=owner.pk).update(is_superuser=True, is_staff=True)
+                  if not owner.userspace_set.exists():
+                      create_space_for_user(owner, name=None)
+                      print("created a space for ${cfg.ownerUsername}")
         ''}
       '' + lib.optionalString gateway.enable ''
         ${config.services.tandoor-recipes.package}/bin/tandoor-recipes shell -c ${lib.escapeShellArg ''
