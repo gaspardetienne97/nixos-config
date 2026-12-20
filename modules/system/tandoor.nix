@@ -9,7 +9,14 @@ let
   pgPort = toString config.services.postgresql.settings.port;
 in
 {
-  options.modules.tandoor.enable = lib.mkEnableOption "Tandoor Recipes";
+  options.modules.tandoor = {
+    enable = lib.mkEnableOption "Tandoor Recipes";
+    ownerUsername = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Authentik username made Tandoor superuser (Django admin) once it has signed in.";
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     homelab.services.tandoor = {
@@ -41,6 +48,12 @@ in
         POSTGRES_DB = "tandoor_recipes";
         MEDIA_ROOT = "${stateDir}/media";
         GUNICORN_MEDIA = "1";
+        # Sign-in is Authentik's: Caddy's forward auth sets X-authentik-username
+        # (and strips a client-sent one), Tandoor trusts it and creates the user on
+        # first visit. No setup page, no Tandoor passwords. Anything on this host
+        # that can reach 127.0.0.1:8785 could set the header too.
+        REMOTE_USER_AUTH = "1";
+        PROXY_HEADER = "HTTP_X_AUTHENTIK_USERNAME";
       } // lib.optionalAttrs gateway.enable {
         AI_ALLOWED_URLS = aiUrl;
         GUNICORN_CMD_ARGS = "--bind=127.0.0.1:${toString port} --timeout=600";
@@ -113,7 +126,14 @@ in
         ++ lib.optional gateway.enable "llm-gateway-key.service";
       serviceConfig.EnvironmentFile = [ "/var/lib/tandoor-secrets/django.env" ]
         ++ lib.optional gateway.enable "/run/llm-gateway/tandoor.env";
-      preStart = lib.mkIf gateway.enable (lib.mkAfter ''
+      # The owner's account appears on their first visit through Authentik; the
+      # next start makes it superuser (no-op until then).
+      preStart = lib.mkAfter (lib.optionalString (cfg.ownerUsername != null) ''
+        ${config.services.tandoor-recipes.package}/bin/tandoor-recipes shell -c ${lib.escapeShellArg ''
+          from django.contrib.auth.models import User
+          User.objects.filter(username="${cfg.ownerUsername}").update(is_superuser=True, is_staff=True)
+        ''}
+      '' + lib.optionalString gateway.enable ''
         ${config.services.tandoor-recipes.package}/bin/tandoor-recipes shell -c ${lib.escapeShellArg ''
           import os
           from cookbook.models import AiProvider

@@ -128,7 +128,10 @@
       grimmory.enable = true;
       grimmory.settingsSync.enable = true;
       grimmory.oidc.enable = true;
-      tandoor.enable = true;
+      tandoor = {
+        enable = true;
+        ownerUsername = "gaspardetienne97";
+      };
       navidrome.enable = true;
       immich.enable = true;
       website = {
