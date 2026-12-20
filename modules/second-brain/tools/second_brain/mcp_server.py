@@ -232,6 +232,14 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             """Read ingredients and instructions for a Tandoor recipe by search result ID."""
             return recipes.read(id)
 
+        @app.tool()
+        @_errors
+        def recipes_import(url: str, again: bool = False) -> dict[str, Any]:
+            """Save the recipe on a web page (or YouTube video) into the owner's Tandoor.
+            A page imported before is reported, not saved twice, unless again=true."""
+            writer(None)  # counts against the write rate limit
+            return recipes.import_url(url, again)
+
     if cfg.paperless_token_file:
         docs = paperless.Paperless(cfg.paperless_url, cfg.paperless_token_file, cfg.paperless_link)
 

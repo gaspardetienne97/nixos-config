@@ -31,6 +31,8 @@ several links in one message are captured one after another, one commit each.
 
 ## 1. What did the owner send?
 
+- A recipe link (the owner says recipe or Tandoor, or the page is plainly a
+  recipe or cooking video) → not a capture: `sba-recipes import` (AGENTS.md).
 - A URL, a PDF or text file → steps 2–6; text sent with it → My take.
 - `undo <hash>` → step 8.
 - "Refresh" or "reformat" a source note (or all of `Sources/`) → step 9.

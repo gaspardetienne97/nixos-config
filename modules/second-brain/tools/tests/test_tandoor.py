@@ -1,0 +1,135 @@
+import json
+from urllib.parse import urlsplit
+
+import pytest
+
+from second_brain import tandoor
+from second_brain.common import INVALID, ToolError
+
+BASE = "http://127.0.0.1:8785"
+PAGE = "https://cooking.example.com/recipes/lentil-soup"
+
+
+class _Resp:
+    def __init__(self, code, body):
+        self.status_code, self._body = code, body
+
+    def json(self):
+        if self._body is None:
+            raise ValueError("no json")
+        return self._body
+
+
+class FakeTandoor:
+    def __init__(self):
+        self.calls = []
+        self.scrape = {
+            "recipe": {"name": "Lentil soup", "servings": 4, "source_url": PAGE,
+                       "image_url": "https://cooking.example.com/soup.jpg",
+                       "steps": [{"instruction": "Simmer.", "ingredients": [{"food": {"name": "lentils"}}]}]},
+            "images": ["https://cooking.example.com/other.jpg"],
+            "duplicates": [],
+        }  # fmt: skip
+        self.scope = "read write"
+
+    def __call__(self, method, url, params=None, json=None, files=None, headers=None, timeout=None, allow_redirects=None):
+        parts = urlsplit(url)
+        self.calls.append((method, parts.path, json, files))
+        self.user_agent = headers.get("User-Agent", "")
+        if headers["Authorization"] != "Bearer tda_k3y":
+            return _Resp(401, {})
+        write = method != "GET"
+        if write and self.scope != "read write":
+            return _Resp(403, {"detail": "scope"})
+        if (method, parts.path) == ("GET", "/api/recipe/"):
+            return _Resp(200, {"results": [{"id": 7, "name": "Lentil soup", "description": "", "servings": 4}]})
+        if (method, parts.path) == ("POST", "/api/recipe-from-source/"):
+            if json["url"].endswith("/broken"):
+                return _Resp(400, {"error": True, "msg": "No usable data could be found."})
+            return _Resp(200, self.scrape)
+        if (method, parts.path) == ("POST", "/api/recipe/"):
+            return _Resp(201, {"id": 42, **json})
+        if (method, parts.path) == ("PUT", "/api/recipe/42/image/"):
+            return _Resp(200, {})
+        return _Resp(404, {})
+
+
+@pytest.fixture
+def tan(tmp_path, monkeypatch):
+    fake = FakeTandoor()
+    monkeypatch.setattr(tandoor.requests, "request", fake)
+    tok = tmp_path / "tok"
+    tok.write_text("tda_k3y\n")
+    return tandoor.Tandoor(BASE, tok, "https://recipes.example.com"), fake
+
+
+def test_search_links_to_tandoor(tan):
+    t, _ = tan
+    assert t.search("lentil", 5) == [{"id": 7, "name": "Lentil soup", "description": "", "servings": 4,
+                                      "url": "https://recipes.example.com/view/recipe/7"}]  # fmt: skip
+
+
+def test_import_saves_the_scraped_recipe_and_its_picture(tan):
+    t, fake = tan
+    out = t.import_url(f"  {PAGE} ")
+    assert out["imported"] is True and out["id"] == 42 and out["name"] == "Lentil soup"
+    assert out["url"] == "https://recipes.example.com/view/recipe/42"
+    assert (out["steps"], out["ingredients"], out["picture"]) == (1, 1, True)
+    methods = [(m, p) for m, p, _, _ in fake.calls]
+    assert methods == [("POST", "/api/recipe-from-source/"), ("POST", "/api/recipe/"), ("PUT", "/api/recipe/42/image/")]
+    assert fake.calls[0][2] == {"url": PAGE}
+    assert fake.user_agent.startswith("Mozilla/")  # Tandoor fetches the page with it
+    assert fake.calls[1][2] == fake.scrape["recipe"]  # exactly what Tandoor parsed
+    assert fake.calls[2][3] == {"image_url": (None, "https://cooking.example.com/soup.jpg")}
+
+
+def test_a_page_imported_before_is_not_saved_twice(tan):
+    t, fake = tan
+    fake.scrape["duplicates"] = [{"id": 9, "name": "Lentil soup"}]
+    out = t.import_url(PAGE)
+    assert out == {"imported": False, "already_saved": [
+        {"id": 9, "name": "Lentil soup", "url": "https://recipes.example.com/view/recipe/9"}]}  # fmt: skip
+    assert [p for _, p, _, _ in fake.calls] == ["/api/recipe-from-source/"]
+    assert t.import_url(PAGE, again=True)["imported"] is True
+
+
+def test_unreadable_page_says_why(tan):
+    t, fake = tan
+    with pytest.raises(ToolError, match="could not read a recipe.*No usable data"):
+        t.import_url("https://cooking.example.com/broken")
+    assert len(fake.calls) == 1
+
+
+def test_only_web_links(tan):
+    t, fake = tan
+    for bad in ("", "file:///etc/passwd", "lentil soup", "ftp://x/y"):
+        with pytest.raises(ToolError) as e:
+            t.import_url(bad)
+        assert e.value.code == INVALID
+    assert fake.calls == []
+
+
+def test_read_only_token_is_explained(tan):
+    t, fake = tan
+    fake.scope = "read"
+    with pytest.raises(ToolError, match="read write to import"):
+        t.import_url(PAGE)
+
+
+def test_never_deletes(tan):
+    t, _ = tan
+    with pytest.raises(AssertionError):
+        t._call("DELETE", "recipe/1/")
+
+
+def test_no_token_yet(tmp_path, monkeypatch):
+    monkeypatch.setattr(tandoor.requests, "request", FakeTandoor())
+    empty = tmp_path / "tok"
+    empty.write_text("")
+    with pytest.raises(ToolError, match="waiting for an API token"):
+        tandoor.Tandoor(BASE, empty, "").search("x", 1)
+
+
+def test_scraped_recipe_json_round_trips():
+    # The scrape result is passed through unchanged; keep it JSON-serialisable.
+    json.dumps(FakeTandoor().scrape)

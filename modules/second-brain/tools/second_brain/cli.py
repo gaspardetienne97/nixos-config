@@ -634,6 +634,9 @@ def recipes_main() -> None:
     find.add_argument("--limit", type=int, default=10)
     read = sub.add_parser("read")
     read.add_argument("id", type=int)
+    imp = sub.add_parser("import", help="save the recipe on a web page into Tandoor")
+    imp.add_argument("url")
+    imp.add_argument("--again", action="store_true", help="save it even if this page was imported before")
     args = p.parse_args()
 
     from . import mcp_local
@@ -642,6 +645,8 @@ def recipes_main() -> None:
         run_cli(lambda: {"recipes": mcp_local.call(
             config().mcp_socket, "recipes_search", {"query": args.query, "limit": args.limit},
         )})
+    elif args.cmd == "import":
+        run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_import", {"url": args.url, "again": args.again}))
     else:
         run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_read", {"id": args.id}))
 
