@@ -1,7 +1,15 @@
 # Centralized MCP server configuration via mcp-servers-nix
 # Manages MCP servers for Claude Code and Codex declaratively.
 # Add new servers here rather than editing ~/.claude.json manually.
-{ config, lib, pkgs, nix-agent, ... }:
+{ config, lib, pkgs, nix-agent, osConfig ? { }, ... }:
+let
+  # The Second Brain Assistant, where this machine runs it (the homelab):
+  # sba-mcp over a socket only this user can open (second-brain/mcp.nix),
+  # bridged to stdio. Elsewhere agents use https://sba.<domain>/mcp with an
+  # Authentik sign-in (second-brain/clients/README.md).
+  sbaLocal = osConfig.modules.secondBrain.mcp.enable or false;
+  sbaSkill = ../second-brain/clients/second-brain-assistant;
+in
 {
   options.modules.mcp = {
     enable = lib.mkEnableOption "MCP server configuration";
@@ -70,6 +78,9 @@
           "@liuyoshio/mcp-compass"
         ];
       };
+    }
+    // lib.optionalAttrs sbaLocal {
+      sba.command = "/run/current-system/sw/bin/sba-mcp-stdio";
     };
 
     # mcp-servers-nix does not generate agent config itself: it only feeds
@@ -85,11 +96,14 @@
     programs.claude-code = {
       enable = true;
       enableMcpIntegration = true;
+      # How to use the sba server: briefing first, save what is learned.
+      skills = lib.mkIf sbaLocal { second-brain-assistant = sbaSkill; };
     };
 
     programs.codex = {
       enable = true;
       enableMcpIntegration = true;
+      skills = lib.mkIf sbaLocal { second-brain-assistant = sbaSkill; };
     };
   };
 }

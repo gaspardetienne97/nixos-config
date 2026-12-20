@@ -385,6 +385,13 @@ def mcp_main() -> None:
     mcp_server.main()
 
 
+def mcp_stdio_main() -> None:
+    """sba-mcp-stdio: the server's MCP over stdio, for the owner's agents on this host."""
+    from . import mcp_stdio
+
+    mcp_stdio.main()
+
+
 def index_main() -> None:
     _Parser(prog="sba-index", description="Refresh the hybrid search index.").parse_args()
 

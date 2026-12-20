@@ -13,6 +13,10 @@
 let
   cfg = config.modules.secondBrain;
   hcfg = config.services.hermes-agent;
+  owner = config.defaultConfigurationOptions.username;
+  # The owner's own agents on this host (Claude Code, Codex): sba-mcp's local
+  # app (personal scope, no sign-in) through a socket only the owner can open.
+  ownerSocket = "/run/sba/owner-mcp.sock";
   stateDir = "${hcfg.stateDir}/sba";
   domain = config.homelab.domain;
   port = 8770;
@@ -161,6 +165,35 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
   };
   services.ollama.loadModels = [ "nomic-embed-text" ];
 
+  # Hermes's socket is the hermes group's; this one is the owner's alone and
+  # forwards to it, for `sba-mcp-stdio` (Claude Code and Codex on this host).
+  # Writes are recorded as the local caller with the agent name they pass.
+  systemd.sockets.sba-owner-mcp = {
+    description = "Second Brain Assistant for the owner's agents on this host";
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = ownerSocket;
+      SocketUser = owner;
+      SocketMode = "0600";
+    };
+  };
+  systemd.services.sba-owner-mcp = {
+    description = "Second Brain Assistant for the owner's agents on this host (proxy)";
+    requires = [ "sba-mcp.service" ];
+    after = [ "sba-mcp.service" ];
+    serviceConfig = {
+      ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd --exit-idle-time=10min /run/sba/mcp/hermes.sock";
+      User = hcfg.user;
+      Group = hcfg.group;
+      PrivateNetwork = true; # Unix sockets only
+      PrivateTmp = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      NoNewPrivileges = true;
+      RestrictAddressFamilies = [ "AF_UNIX" ];
+    };
+  };
+
   # The Nextcloud app password ("sba tasks"): root-only on disk, handed
   # to the unit by LoadCredential.
   sops.secrets = { "sba/caldav_password" = { }; }
@@ -170,10 +203,15 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
 
   systemd.tmpfiles.rules = lib.optionals recipes [
     "d ${tandoorTokenDir} 0711 root root -"
-    "f ${tandoorToken} 0600 gaspard users -"
+    "f ${tandoorToken} 0600 ${owner} users -"
   ];
 
-  environment.systemPackages = lib.optional recipes (pkgs.writeShellScriptBin "tandoor-hermes-token" ''
+  environment.systemPackages = [
+    (pkgs.writeShellScriptBin "sba-mcp-stdio" ''
+      export SB_MCP_OWNER_SOCKET=${ownerSocket}
+      exec ${cfg.tools}/bin/sba-mcp-stdio "$@"
+    '')
+  ] ++ lib.optional recipes (pkgs.writeShellScriptBin "tandoor-hermes-token" ''
     set -eu
     [ "$(id -u)" = 0 ] || { echo 'Run as root: sudo tandoor-hermes-token' >&2; exit 1; }
     umask 077
