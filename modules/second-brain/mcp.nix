@@ -26,7 +26,12 @@ let
   # The owner's documents (modules/system/paperless.nix), as its `sba` user.
   documents = config.modules.paperless.enable or false;
   recipes = config.modules.tandoor.enable or false;
-  tandoorToken = "/var/lib/tandoor-secrets/hermes-token";
+  # Its own folder (tandoor-recipes' key service resets /var/lib/tandoor-secrets
+  # to 0700): traversable, not listable; the file is the owner's, so it can be
+  # written without root. sba-mcp gets it through LoadCredential and restarts
+  # when it changes (sba-mcp-tandoor-token.path).
+  tandoorTokenDir = "/var/lib/sba-tokens";
+  tandoorToken = "${tandoorTokenDir}/tandoor";
   # The owner's money (modules/system/sure.nix), with the API key sure-sba-key registers.
   money = config.modules.sure.enable or false;
 
@@ -164,8 +169,8 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
     });
 
   systemd.tmpfiles.rules = lib.optionals recipes [
-    "d /var/lib/tandoor-secrets 0700 root root -"
-    "f ${tandoorToken} 0600 root root -"
+    "d ${tandoorTokenDir} 0711 root root -"
+    "f ${tandoorToken} 0600 gaspard users -"
   ];
 
   environment.systemPackages = lib.optional recipes (pkgs.writeShellScriptBin "tandoor-hermes-token" ''
@@ -178,12 +183,19 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
     printf 'Authorization: Bearer %s\n' "$token" |
       ${pkgs.curl}/bin/curl --fail --silent --show-error --max-time 15 -H @- \
         -o /dev/null '${env.SB_TANDOOR_URL}/api/recipe/?page_size=1'
-    tokenFile=$(mktemp '${tandoorToken}.XXXXXX')
-    trap 'rm -f "$tokenFile"' EXIT
-    printf '%s\n' "$token" > "$tokenFile"
-    mv "$tokenFile" ${tandoorToken}
-    systemctl restart sba-mcp.service
+    # In place, so the file stays the owner's; sba-mcp-tandoor-token.path restarts sba-mcp.
+    printf '%s\n' "$token" > ${tandoorToken}
   '');
+
+  systemd.paths.sba-mcp-tandoor-token = lib.mkIf recipes {
+    wantedBy = [ "paths.target" ];
+    pathConfig.PathChanged = tandoorToken;
+  };
+  systemd.services.sba-mcp-tandoor-token = lib.mkIf recipes {
+    description = "Restart sba-mcp with the new Tandoor token";
+    serviceConfig.Type = "oneshot";
+    script = "systemctl try-restart sba-mcp.service";
+  };
 
   systemd.services.sba-mcp = {
     description = "Second Brain Assistant: the vault for every agent (MCP)";
