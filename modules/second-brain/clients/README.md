@@ -47,6 +47,15 @@ ChatGPT says the tool is unavailable.
 
 Work ChatGPT account (Chrome): the same, with client ID `sba-work-web` and its secret.
 
+## Claude Code and Codex on the homelab
+
+Nothing to do: `modules/home/mcp.nix` adds the `sba` server and the
+`second-brain-assistant` skill to both, because the host runs sba-mcp. They reach
+it without a sign-in through `sba-mcp-stdio`, a stdio bridge to
+`/run/sba/owner-mcp.sock` (the owner's alone, 0600), which `sba-owner-mcp`
+forwards to sba-mcp's local app: personal scope, like Hermes. Pass
+`agent: "claude-code"` or `"codex"` so writes say who made them.
+
 ## Claude Code (work Mac)
 
 ```bash
