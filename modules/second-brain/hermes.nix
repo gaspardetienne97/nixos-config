@@ -296,10 +296,14 @@ in
         install -D -m 0755 ${pkgs.writeShellScript "inbox-queue.sh" ''
           exec ${tools}/bin/sba-inbox list --kinds link,dump --ids-only
         ''} "$HERMES_HOME/scripts/inbox-queue.sh"
+        # Every 5 minutes: links sent from Claude show up in Obsidian soon.
+        # An unchanged queue costs only the monitor script, not the agent.
         if ! grep -q 'sba-sweep' <<<"$jobs"; then
-          hermes cron create '*/15 * * * *' 'Run the sweep skill.' --name sba-sweep \
+          hermes cron create '*/5 * * * *' 'Run the sweep skill.' --name sba-sweep \
             --skill sweep --skill capture --monitor-script inbox-queue.sh \
             --deliver local --failure-deliver telegram
+        else
+          hermes cron edit sba-sweep --schedule '*/5 * * * *' >/dev/null
         fi
         if ! grep -q 'sba-librarian' <<<"$jobs"; then
           hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
