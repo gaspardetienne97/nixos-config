@@ -77,6 +77,10 @@ in
     systemd.services.sba-nextcloud-scan = {
       description = "Tell Nextcloud about vault changes made on the server";
       after = [ "sba-nextcloud-mount.service" ];
+      # A burst of saves (several remember() calls in a row) hit systemd's
+      # default of 5 starts in 10 s; that failed the path unit below for good,
+      # and changes then waited for the 15-minute timer.
+      startLimitIntervalSec = 0;
       serviceConfig = {
         Type = "oneshot";
         User = "nextcloud";
@@ -87,6 +91,7 @@ in
     systemd.paths.sba-nextcloud-scan = {
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathChanged = scanRequest;
+      unitConfig.StartLimitIntervalSec = 0;
     };
 
     systemd.timers.sba-nextcloud-scan = {
