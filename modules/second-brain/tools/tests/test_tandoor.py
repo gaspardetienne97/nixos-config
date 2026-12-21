@@ -31,6 +31,7 @@ class FakeTandoor:
             "duplicates": [],
         }  # fmt: skip
         self.scope = "read write"
+        self.providers = True
 
     def __call__(self, method, url, params=None, json=None, files=None, headers=None, timeout=None, allow_redirects=None):
         parts = urlsplit(url)
@@ -50,6 +51,13 @@ class FakeTandoor:
                 return _Resp(400, {"error": True, "msg": "The requested page could not be loaded. The server returned 403."})
             self.data = json.get("data")
             return _Resp(200, self.scrape)
+        if (method, parts.path) == ("GET", "/api/ai-provider/"):
+            return _Resp(200, {"results": [{"id": 3, "name": "Homelab LiteLLM"}]} if self.providers else {"results": []})
+        if (method, parts.path) == ("POST", "/api/ai-import/"):
+            self.ai = files
+            if files.get("text", (None, ""))[1].startswith("not a recipe"):
+                return _Resp(400, {"error": True, "msg": "The AI could not process your request. \n\nno recipe"})
+            return _Resp(200, {**self.scrape, "recipe": {**self.scrape["recipe"], "source_url": ""}})
         if (method, parts.path) == ("POST", "/api/recipe/"):
             return _Resp(201, {"id": 42, **json})
         if (method, parts.path) == ("PUT", "/api/recipe/42/image/"):
@@ -166,3 +174,34 @@ def test_a_site_that_refuses_everyone_is_reported(tan, monkeypatch):
     with pytest.raises(ToolError, match="refused the server"):
         t.import_url("https://cooking.example.com/guarded")
     assert [p for _, p, _, _ in fake.calls] == ["/api/recipe-from-source/"]
+
+
+def test_pasted_text_goes_through_tandoors_ai_import(tan):
+    t, fake = tan
+    out = t.import_ai(text="  Lentil soup\n1 cup lentils\nSimmer. ")
+    assert out["imported"] is True and out["id"] == 42 and "source" not in out
+    assert fake.ai == {"ai_provider_id": (None, "3"), "recipe_id": (None, ""),
+                       "text": (None, "Lentil soup\n1 cup lentils\nSimmer.")}  # fmt: skip
+    assert [(m, p) for m, p, _, _ in fake.calls][:3] == [
+        ("GET", "/api/ai-provider/"), ("POST", "/api/ai-import/"), ("POST", "/api/recipe/")]
+    assert fake.calls[2][2]["steps"][0]["order"] == 0  # saved the same way as a page
+
+
+def test_a_photo_is_uploaded_to_the_ai_import(tan, tmp_path):
+    t, fake = tan
+    photo = tmp_path / "card.jpg"
+    photo.write_bytes(b"\xff\xd8jpeg")
+    assert t.import_ai(file=photo)["imported"] is True
+    assert fake.ai["file"] == ("card.jpg", b"\xff\xd8jpeg") and "text" not in fake.ai
+
+
+def test_ai_import_errors_are_explained(tan):
+    t, fake = tan
+    with pytest.raises(ToolError, match="could not read a recipe from that: The AI could not process"):
+        t.import_ai(text="not a recipe at all")
+    fake.providers = False
+    with pytest.raises(ToolError, match="no AI provider"):
+        t.import_ai(text="Lentil soup")
+    with pytest.raises(ToolError) as err:
+        t.import_ai(text="   ")
+    assert err.value.code == INVALID

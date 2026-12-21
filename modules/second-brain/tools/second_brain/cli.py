@@ -340,7 +340,7 @@ def propose_hook_main() -> None:
 
 
 def proposals_main() -> None:
-    p = _Parser(prog="sba-proposals", description="Review Hermes' skill proposals.")
+    p = _Parser(prog="sba-proposals", description="Review Hermes' proposals: its skill edits and changes the owner asked it to propose.")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("list", help="pending proposals (default)")
     done = sub.add_parser("done", help="applied (by a commit to the skills)")
@@ -350,6 +350,8 @@ def proposals_main() -> None:
     rej.add_argument("id", type=_positive)
     rej.add_argument("reason")
     sub.add_parser("reminder", help="one plain line for the weekly cron, or nothing")
+    add = sub.add_parser("add", help="record a change the owner asked to have proposed")
+    add.add_argument("text")
     a = p.parse_args()
 
     from . import proposals
@@ -373,6 +375,8 @@ def proposals_main() -> None:
             return proposals.decide(cfg, a.id, "done", a.reason, now)
         if a.cmd == "reject":
             return proposals.decide(cfg, a.id, "rejected", a.reason, now)
+        if a.cmd == "add":
+            return proposals.add(cfg, a.text, now)
         return {"pending": proposals.pending(cfg)}
 
     run_cli(run)
@@ -641,9 +645,13 @@ def recipes_main() -> None:
     find.add_argument("--limit", type=int, default=10)
     read = sub.add_parser("read")
     read.add_argument("id", type=int)
-    imp = sub.add_parser("import", help="save the recipe on a web page into Tandoor")
-    imp.add_argument("url")
-    imp.add_argument("--again", action="store_true", help="save it even if this page was imported before")
+    imp = sub.add_parser("import", help="save a recipe into Tandoor: from a web page, text, or a photo/PDF")
+    imp.add_argument("url", nargs="?")
+    src = imp.add_argument_group("instead of a URL (read by Tandoor's AI import)")
+    src.add_argument("--text", help="the recipe written out")
+    src.add_argument("--text-file", help="a file holding the recipe text")
+    src.add_argument("--file", help="a photo or PDF the owner sent (its cached path)")
+    imp.add_argument("--again", action="store_true", help="save it even if it was imported before")
     args = p.parse_args()
 
     from . import mcp_local
@@ -653,7 +661,17 @@ def recipes_main() -> None:
             config().mcp_socket, "recipes_search", {"query": args.query, "limit": args.limit},
         )})
     elif args.cmd == "import":
-        run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_import", {"url": args.url, "again": args.again}))
+        def source() -> dict[str, Any]:
+            text = Path(args.text_file).read_text() if args.text_file else args.text
+            given = {"url": args.url, "text": text, "file": args.file}
+            given = {k: v for k, v in given.items() if v is not None}
+            if len(given) != 1:
+                raise ToolError("give one of: a URL, --text, --text-file or --file", code=INVALID)
+            if "file" in given:
+                given["file"] = str(Path(given["file"]).resolve())
+            return given
+
+        run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_import", {**source(), "again": args.again}))
     else:
         run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_read", {"id": args.id}))
 

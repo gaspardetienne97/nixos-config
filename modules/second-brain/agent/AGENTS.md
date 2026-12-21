@@ -39,6 +39,17 @@ tool).
   already saved: give that link; import again only if the owner asks
   (`--again`). If Tandoor cannot read the page, say so in one line and offer
   to capture it as a note instead.
+- A recipe written out in a message (ingredients and steps), or a photo or PDF
+  of one (a recipe card, a cookbook page), goes into Tandoor the same way:
+  save the text exactly as sent to a notes file and run
+  `sba-recipes import --text-file '<file>'`, or for a photo or PDF
+  `sba-recipes import --file '<cached path>'` (terminal `timeout: 240`; Tandoor's
+  AI reads it). Same replies as for a link.
+- When the owner asks you to propose, suggest or request a change to how you
+  work or to their setup (a feature, a fix, a new habit), record it for their
+  review: `sba-proposals add '<the change, in one or two plain sentences>'`. Reply
+  `Proposal #<id> added`. Do not save it as a fact or a note; `already_pending`
+  → say it was already on the list.
 - The owner's money is in Sure (bank accounts, cards, investments, synced from
   the banks). Balances and net worth: `sba-money overview`. "How much on X
   last month": `sba-money spending <from> <to>` (`--by merchant`, `--account`).

@@ -135,6 +135,27 @@ def hook(cfg: Config, event: dict[str, Any], now: datetime) -> dict[str, Any]:
     return {"action": "block", "message": message}
 
 
+IDEA_MAX = 2000
+
+
+def add(cfg: Config, text: str, now: datetime) -> dict[str, Any]:
+    """A change the owner asked Hermes to propose (a feature, a fix, a new
+    habit), kept with the skill proposals so one list holds everything to review."""
+    text = " ".join((text or "").split())
+    if not 0 < len(text) <= IDEA_MAX:
+        raise ToolError(f"a proposal is 1 to {IDEA_MAX} characters", code=INVALID)
+    entry = {"time": now.isoformat(timespec="seconds"), "session": None, "skill": None,
+             "action": "requested", "args": {"text": text}}  # fmt: skip
+    with _locked(cfg):
+        proposals = _read(_files(cfg)[0])
+        same = next((p["id"] for p in proposals if _key(p) == _key(entry)), None)
+        if same is not None and same not in _decided(cfg):
+            return {"id": same, "already_pending": True}
+        pid = _next_id(proposals)
+        _append(_files(cfg)[0], {"id": pid, **entry})
+    return {"id": pid}
+
+
 def _groups(cfg: Config) -> list[dict[str, Any]]:
     """All proposals, identical repeats merged into their first entry (with `ids`)."""
     groups: dict[str, dict[str, Any]] = {}
@@ -177,4 +198,4 @@ def reminder(cfg: Config) -> str:
     if not n:
         return ""
     noun, verb = ("proposal", "is") if n == 1 else ("proposals", "are")
-    return f"{n} Hermes skill {noun} {verb} waiting for review (sba-proposals)."
+    return f"{n} Hermes {noun} {verb} waiting for review (sba-proposals)."

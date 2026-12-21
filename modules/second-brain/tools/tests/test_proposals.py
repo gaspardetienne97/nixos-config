@@ -114,7 +114,7 @@ def test_a_torn_last_line_is_skipped(cfg, capsys):
         f.write('{"id": 2, "skill": "cap')  # a write cut short (disk full, crash)
     assert _blocked(proposals.hook(cfg, _event(old_string="b"), NOW), 2)
     assert [p["id"] for p in proposals.pending(cfg)] == [1, 2]
-    assert proposals.reminder(cfg).startswith("2 Hermes skill proposals")
+    assert proposals.reminder(cfg).startswith("2 Hermes proposals")
     assert "proposals.jsonl line 2" in capsys.readouterr().err
     lines = _log(cfg).read_text().splitlines()
     assert len(lines) == 3 and json.loads(lines[2])["id"] == 2  # on its own line, not glued to the torn one
@@ -164,6 +164,20 @@ def test_deciding_twice(cfg):
 def test_reminder(cfg):
     assert proposals.reminder(cfg) == ""
     proposals.hook(cfg, _event(), NOW)
-    assert proposals.reminder(cfg) == "1 Hermes skill proposal is waiting for review (sba-proposals)."
+    assert proposals.reminder(cfg) == "1 Hermes proposal is waiting for review (sba-proposals)."
     proposals.hook(cfg, _event(old_string="z"), NOW)
-    assert proposals.reminder(cfg).startswith("2 Hermes skill proposals are")
+    assert proposals.reminder(cfg).startswith("2 Hermes proposals are")
+
+
+def test_a_requested_proposal_joins_the_list_once(cfg):
+    got = proposals.add(cfg, "  Add a short id\nto each task ", NOW)
+    assert proposals.add(cfg, "Add a short id to each task", NOW) == {"id": got["id"], "already_pending": True}
+    [p] = proposals.pending(cfg)
+    assert p["action"] == "requested" and p["args"] == {"text": "Add a short id to each task"}
+    proposals.decide(cfg, got["id"], "done", None, NOW)
+    assert proposals.add(cfg, "Add a short id to each task", NOW)["id"] != got["id"]  # asked again after it was done
+
+
+def test_an_empty_requested_proposal_is_refused(cfg):
+    with pytest.raises(ToolError):
+        proposals.add(cfg, "   ", NOW)

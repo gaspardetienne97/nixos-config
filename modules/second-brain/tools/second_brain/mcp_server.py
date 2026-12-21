@@ -235,11 +235,22 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
 
         @app.tool()
         @_errors
-        def recipes_import(url: str, again: bool = False) -> dict[str, Any]:
-            """Save the recipe on a web page (or YouTube video) into the owner's Tandoor.
-            A page imported before is reported, not saved twice, unless again=true."""
+        def recipes_import(
+            url: str | None = None, text: str | None = None, file: str | None = None, again: bool = False,
+        ) -> dict[str, Any]:  # fmt: skip
+            """Save a recipe into the owner's Tandoor, from exactly one of: `url` (a web page
+            or YouTube video), `text` (a recipe written out, e.g. pasted in a message), or
+            `file` (a photo or PDF the owner sent on Telegram: its cached path). Text and
+            files are read by Tandoor's AI import. A recipe saved before is reported, not
+            saved twice, unless again=true."""
             writer(None)  # counts against the write rate limit
-            return recipes.import_url(url, again)
+            if sum(x is not None for x in (url, text, file)) != 1:
+                raise ToolError("Give exactly one of url, text or file.", code=INVALID)
+            if url is not None:
+                return recipes.import_url(url, again)
+            if text is not None:
+                return recipes.import_ai(text=text, again=again)
+            return recipes.import_ai(file=_upload(cfg, file or ""), again=again)
 
     if cfg.paperless_token_file:
         docs = paperless.Paperless(cfg.paperless_url, cfg.paperless_token_file, cfg.paperless_link)

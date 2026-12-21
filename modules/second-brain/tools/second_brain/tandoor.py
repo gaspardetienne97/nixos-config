@@ -53,6 +53,8 @@ def _numbered(recipe: dict[str, Any]) -> dict[str, Any]:
     return recipe
 
 IMPORT_TIMEOUT = 60  # Tandoor fetches and parses the page itself
+AI_TIMEOUT = 180  # the AI import waits on the model (ChatGPT through the gateway)
+TEXT_MAX = 50_000
 # Tandoor fetches the page with the caller's User-Agent; recipe sites refuse
 # python-requests (403 from Allrecipes, Serious Eats) but serve a browser.
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
@@ -152,6 +154,41 @@ class Tandoor:
             body = {"error": True, "msg": f"HTTP {response.status_code}"}
         return body
 
+    def _ai_provider(self) -> int:
+        """The space's AI provider for imports (the homelab's LiteLLM gateway)."""
+        providers = self._json(self._call("GET", "ai-provider/"), 200)
+        items = providers.get("results", providers) if isinstance(providers, dict) else providers
+        if not items:
+            raise ToolError("Tandoor has no AI provider set up, so it cannot read recipes from text or photos.")
+        return int(items[0]["id"])
+
+    def import_ai(self, *, text: str | None = None, file: Path | None = None, again: bool = False) -> dict[str, Any]:
+        """Save a recipe written out in text, or shown in a photo or PDF, into
+        Tandoor: its AI import reads it into a structured recipe."""
+        if (text is None) == (file is None):
+            raise ToolError("Give the recipe's text or a file, not both.", code=INVALID)
+        if text is not None:
+            text = text.strip()
+            if not 0 < len(text) <= TEXT_MAX:
+                raise ToolError(f"The recipe text must be 1 to {TEXT_MAX} characters.", code=INVALID)
+        data = {"ai_provider_id": str(self._ai_provider()), "recipe_id": ""}
+        if text is not None:
+            files: Any = {**{k: (None, v) for k, v in data.items()}, "text": (None, text)}
+        else:
+            assert file is not None
+            files = {**{k: (None, v) for k, v in data.items()}, "file": (file.name, file.read_bytes())}
+        response = self._call("POST", "ai-import/", files=files, timeout=AI_TIMEOUT)
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if response.status_code != 200 or body.get("error") or not body.get("recipe"):
+            msg = body.get("msg") if isinstance(body.get("msg"), str) else f"HTTP {response.status_code}"
+            raise ToolError(f"Tandoor's AI could not read a recipe from that: {msg.strip()}")
+        return self._save(body, None, again)
+
     def import_url(self, url: str, again: bool = False) -> dict[str, Any]:
         """Save the recipe on a web page (or a YouTube video) into Tandoor.
         A page already imported is not saved twice unless `again`."""
@@ -175,6 +212,9 @@ class Tandoor:
             msg = body.get("msg") if isinstance(body.get("msg"), str) else None
             raise ToolError(f"Tandoor could not read a recipe from that page{': ' + msg if msg else ''}.")
 
+        return self._save(body, url, again)
+
+    def _save(self, body: dict[str, Any], source: str | None, again: bool) -> dict[str, Any]:
         duplicates = body.get("duplicates") or []
         if duplicates and not again:
             return {
@@ -203,5 +243,5 @@ class Tandoor:
             "ingredients": sum(len(s.get("ingredients") or []) for s in created.get("steps") or []),
             "steps": len(created.get("steps") or []),
             "picture": picture,
-            "source": url,
+            **({"source": source} if source else {}),
         }

@@ -414,7 +414,7 @@ def test_proposals_reminder_is_plain_text(monkeypatch, capsys, cfg):
     run(monkeypatch, capsys, cfg, ["sba-propose-hook"], stdin=json.dumps(event).encode())
     monkeypatch.setattr(sys, "argv", ["sba-proposals", "reminder"])
     cli.proposals_main()
-    assert capsys.readouterr().out == "1 Hermes skill proposal is waiting for review (sba-proposals).\n"
+    assert capsys.readouterr().out == "1 Hermes proposal is waiting for review (sba-proposals).\n"
 
 
 def test_proposals_refuses_another_user(monkeypatch, capsys, cfg):
