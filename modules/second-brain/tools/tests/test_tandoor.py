@@ -180,7 +180,7 @@ def test_pasted_text_goes_through_tandoors_ai_import(tan):
     t, fake = tan
     out = t.import_ai(text="  Lentil soup\n1 cup lentils\nSimmer. ")
     assert out["imported"] is True and out["id"] == 42 and "source" not in out
-    assert fake.ai == {"ai_provider_id": (None, "3"), "recipe_id": (None, ""),
+    assert fake.ai == {"ai_provider_id": (None, "3"), "recipe_id": (None, ""), "file": (None, ""),
                        "text": (None, "Lentil soup\n1 cup lentils\nSimmer.")}  # fmt: skip
     assert [(m, p) for m, p, _, _ in fake.calls][:3] == [
         ("GET", "/api/ai-provider/"), ("POST", "/api/ai-import/"), ("POST", "/api/recipe/")]
@@ -204,4 +204,13 @@ def test_ai_import_errors_are_explained(tan):
         t.import_ai(text="Lentil soup")
     with pytest.raises(ToolError) as err:
         t.import_ai(text="   ")
+    assert err.value.code == INVALID
+
+
+def test_a_picture_link_replaces_the_found_one(tan):
+    t, fake = tan
+    t.import_ai(text="Fajitas\n1 lb steak\nSear.", image=" https://pics.example.com/fajitas.jpg ")
+    assert fake.calls[-1][3] == {"image_url": (None, "https://pics.example.com/fajitas.jpg")}
+    with pytest.raises(ToolError) as err:
+        t.import_url(PAGE, again=True, image="file:///etc/passwd")
     assert err.value.code == INVALID

@@ -162,7 +162,8 @@ class Tandoor:
             raise ToolError("Tandoor has no AI provider set up, so it cannot read recipes from text or photos.")
         return int(items[0]["id"])
 
-    def import_ai(self, *, text: str | None = None, file: Path | None = None, again: bool = False) -> dict[str, Any]:
+    def import_ai(self, *, text: str | None = None, file: Path | None = None, again: bool = False,
+                  image: str | None = None) -> dict[str, Any]:  # fmt: skip
         """Save a recipe written out in text, or shown in a photo or PDF, into
         Tandoor: its AI import reads it into a structured recipe."""
         if (text is None) == (file is None):
@@ -173,7 +174,9 @@ class Tandoor:
                 raise ToolError(f"The recipe text must be 1 to {TEXT_MAX} characters.", code=INVALID)
         data = {"ai_provider_id": str(self._ai_provider()), "recipe_id": ""}
         if text is not None:
-            files: Any = {**{k: (None, v) for k, v in data.items()}, "text": (None, text)}
+            # Tandoor reads validated_data["file"] even for text (KeyError, HTTP 500
+            # in 2.7.2); an empty form field validates to None.
+            files: Any = {**{k: (None, v) for k, v in data.items()}, "text": (None, text), "file": (None, "")}
         else:
             assert file is not None
             files = {**{k: (None, v) for k, v in data.items()}, "file": (file.name, file.read_bytes())}
@@ -187,9 +190,9 @@ class Tandoor:
         if response.status_code != 200 or body.get("error") or not body.get("recipe"):
             msg = body.get("msg") if isinstance(body.get("msg"), str) else f"HTTP {response.status_code}"
             raise ToolError(f"Tandoor's AI could not read a recipe from that: {msg.strip()}")
-        return self._save(body, None, again)
+        return self._save(body, None, again, image)
 
-    def import_url(self, url: str, again: bool = False) -> dict[str, Any]:
+    def import_url(self, url: str, again: bool = False, image: str | None = None) -> dict[str, Any]:
         """Save the recipe on a web page (or a YouTube video) into Tandoor.
         A page already imported is not saved twice unless `again`."""
         url = (url or "").strip()
@@ -212,9 +215,12 @@ class Tandoor:
             msg = body.get("msg") if isinstance(body.get("msg"), str) else None
             raise ToolError(f"Tandoor could not read a recipe from that page{': ' + msg if msg else ''}.")
 
-        return self._save(body, url, again)
+        return self._save(body, url, again, image)
 
-    def _save(self, body: dict[str, Any], source: str | None, again: bool) -> dict[str, Any]:
+    def _save(self, body: dict[str, Any], source: str | None, again: bool, image: str | None = None) -> dict[str, Any]:
+        """Create the parsed recipe; `image` (an http(s) picture link) replaces the one found."""
+        if image is not None and urlsplit(image.strip()).scheme not in ("http", "https"):
+            raise ToolError("The picture must be an http(s) link to an image.", code=INVALID)
         duplicates = body.get("duplicates") or []
         if duplicates and not again:
             return {
@@ -228,7 +234,7 @@ class Tandoor:
         recipe = _numbered(body["recipe"])
         created = self._json(self._call("POST", "recipe/", json=recipe, timeout=IMPORT_TIMEOUT), 200, 201)
 
-        image = recipe.get("image_url") or next(iter(body.get("images") or []), None)
+        image = (image or "").strip() or recipe.get("image_url") or next(iter(body.get("images") or []), None)
         picture = False
         if image:
             # Best effort: the recipe is saved either way.

@@ -237,20 +237,22 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
         @_errors
         def recipes_import(
             url: str | None = None, text: str | None = None, file: str | None = None, again: bool = False,
+            image: str | None = None,
         ) -> dict[str, Any]:  # fmt: skip
             """Save a recipe into the owner's Tandoor, from exactly one of: `url` (a web page
             or YouTube video), `text` (a recipe written out, e.g. pasted in a message), or
             `file` (a photo or PDF the owner sent on Telegram: its cached path). Text and
             files are read by Tandoor's AI import. A recipe saved before is reported, not
-            saved twice, unless again=true."""
+            saved twice, unless again=true. `image`: a picture link to use for the recipe
+            (e.g. one found on the web for a recipe that came as text)."""
             writer(None)  # counts against the write rate limit
             if sum(x is not None for x in (url, text, file)) != 1:
                 raise ToolError("Give exactly one of url, text or file.", code=INVALID)
             if url is not None:
-                return recipes.import_url(url, again)
+                return recipes.import_url(url, again, image)
             if text is not None:
-                return recipes.import_ai(text=text, again=again)
-            return recipes.import_ai(file=_upload(cfg, file or ""), again=again)
+                return recipes.import_ai(text=text, again=again, image=image)
+            return recipes.import_ai(file=_upload(cfg, file or ""), again=again, image=image)
 
     if cfg.paperless_token_file:
         docs = paperless.Paperless(cfg.paperless_url, cfg.paperless_token_file, cfg.paperless_link)

@@ -44,7 +44,9 @@ tool).
   save the text exactly as sent to a notes file and run
   `sba-recipes import --text-file '<file>'`, or for a photo or PDF
   `sba-recipes import --file '<cached path>'` (terminal `timeout: 240`; Tandoor's
-  AI reads it). Same replies as for a link.
+  AI reads it). Same replies as for a link. To give a recipe a picture (one
+  the owner points to, or one you found for a recipe that came as text), add
+  `--image '<picture URL>'`: a direct link to the image file, not the page.
 - When the owner asks you to propose, suggest or request a change to how you
   work or to their setup (a feature, a fix, a new habit), record it for their
   review: `sba-proposals add '<the change, in one or two plain sentences>'`. Reply
