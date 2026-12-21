@@ -25,5 +25,14 @@
         push.autoSetupRemote = true;
       };
     };
+
+    # git signs in to GitHub through gh. `gh auth setup-git` writes the helper
+    # into ~/.gitconfig with a store path that a garbage collection deletes,
+    # after which every push hangs; declared here, it follows the current gh.
+    programs.gh = {
+      enable = true;
+      gitCredentialHelper.enable = true;
+      settings.git_protocol = "https";
+    };
   };
 }
