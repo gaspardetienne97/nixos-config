@@ -2,6 +2,7 @@
 import from a web page (Tandoor's own importer does the scraping)."""
 
 import copy
+import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -40,14 +41,39 @@ def _fetch_page(url: str) -> str | None:
     return None
 
 
+# Tandoor's column limits (models.py, 2.7.2). Its parsers, the AI import above
+# all, can return longer text, which POST /api/recipe/ refuses with a 400.
+RECIPE_LIMITS = {"name": 128, "description": 512, "servings_text": 32, "source_url": 1024}
+STEP_LIMITS = {"name": 128}
+INGREDIENT_LIMITS = {"note": 256, "original_text": 512}
+NAME_LIMITS = {"food": 128, "unit": 128}
+KEYWORD_LIMIT = 64
+
+
+def _clip(obj: dict[str, Any], limits: dict[str, int]) -> None:
+    for field, limit in limits.items():
+        if isinstance(obj.get(field), str) and len(obj[field]) > limit:
+            obj[field] = obj[field][: limit - 1].rstrip() + "…"
+
+
 def _numbered(recipe: dict[str, Any]) -> dict[str, Any]:
-    """Tandoor's parser leaves step and ingredient `order` null and its create
-    endpoint refuses null; number them as its web importer does."""
+    """Ready for Tandoor's create endpoint, which refuses what its own parsers
+    return: null step and ingredient `order` (numbered as its web importer
+    does) and text longer than its columns (cut to fit)."""
     recipe = copy.deepcopy(recipe)
+    _clip(recipe, RECIPE_LIMITS)
+    for keyword in recipe.get("keywords") or []:
+        if isinstance(keyword, dict):
+            _clip(keyword, {"name": KEYWORD_LIMIT})
     for i, step in enumerate(recipe.get("steps") or []):
+        _clip(step, STEP_LIMITS)
         if step.get("order") is None:
             step["order"] = i
         for j, ingredient in enumerate(step.get("ingredients") or []):
+            _clip(ingredient, INGREDIENT_LIMITS)
+            for field, limit in NAME_LIMITS.items():
+                if isinstance(ingredient.get(field), dict):
+                    _clip(ingredient[field], {"name": limit})
             if ingredient.get("order") is None:
                 ingredient["order"] = j
     return recipe
@@ -96,7 +122,13 @@ class Tandoor:
 
     def _json(self, response: requests.Response, *ok: int) -> dict[str, Any]:
         if response.status_code not in ok:
-            raise ToolError(f"Tandoor returned HTTP {response.status_code}.")
+            why = ""
+            if response.status_code == 400:  # validation errors: which field Tandoor refused
+                try:
+                    why = ": " + json.dumps(response.json(), ensure_ascii=False)[:500]
+                except ValueError:
+                    pass
+            raise ToolError(f"Tandoor returned HTTP {response.status_code}{why}.")
         try:
             return response.json()
         except ValueError:

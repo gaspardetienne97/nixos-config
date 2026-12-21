@@ -214,3 +214,18 @@ def test_a_picture_link_replaces_the_found_one(tan):
     with pytest.raises(ToolError) as err:
         t.import_url(PAGE, again=True, image="file:///etc/passwd")
     assert err.value.code == INVALID
+
+
+def test_text_longer_than_tandoors_columns_is_cut_to_fit():
+    recipe = {"name": "n" * 300, "description": "d" * 900, "servings_text": "4 generous servings, or 6 as a side",
+              "keywords": [{"name": "k" * 80}],
+              "steps": [{"name": "s" * 200, "instruction": "i" * 5000,
+                         "ingredients": [{"note": "x" * 400, "food": {"name": "f" * 200}, "unit": {"name": "cup"}}]}]}  # fmt: skip
+    out = tandoor._numbered(recipe)
+    assert (len(out["name"]), len(out["description"])) == (128, 512) and len(out["servings_text"]) <= 32
+    assert out["description"].endswith("…") and len(out["keywords"][0]["name"]) == 64
+    step = out["steps"][0]
+    assert len(step["name"]) == 128 and len(step["instruction"]) == 5000  # instructions have no limit
+    ing = step["ingredients"][0]
+    assert (len(ing["note"]), len(ing["food"]["name"]), ing["unit"]["name"]) == (256, 128, "cup")
+    assert len(recipe["name"]) == 300  # the parse itself is left alone
