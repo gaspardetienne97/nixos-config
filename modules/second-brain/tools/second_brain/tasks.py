@@ -4,6 +4,8 @@ work clients see or complete."""
 
 from __future__ import annotations
 
+import hashlib
+import re
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol
@@ -17,6 +19,35 @@ from .common import INVALID, Config, ToolError
 WORK = "work"
 SCOPES = ("personal", WORK)
 TITLE_MAX, NOTES_MAX, DONE_NOTE_MAX, UPDATE_NOTE_MAX = 200, 4000, 500, 2000
+SHORT_ID = re.compile(r"[0-9a-f]{5}")
+
+
+def short_id(uid: str) -> str:
+    """A task's short id, for saying "task 3fa9c": derived from its UID, so it
+    never changes and tasks made in other apps have one too."""
+    return hashlib.sha256(uid.encode()).hexdigest()[:5]
+
+
+_TAG = re.compile(r"\s*\[[0-9a-f]{5}\]$")
+
+
+def _bare(summary: str) -> str:
+    return _TAG.sub("", summary)
+
+
+def _titled(title: str, uid: str) -> str:
+    """The title the task list stores: the id on the end, so Super Productivity
+    (which shows only the title) shows it too. Brackets, not "#": that is its tag syntax."""
+    return f"{_bare(title)} [{short_id(uid)}]"
+
+
+def _touch(t: icalendar.Todo) -> None:
+    now = datetime.now(UTC)
+    t.pop("last-modified", None)
+    t.add("last-modified", now)
+    t.pop("dtstamp", None)
+    t.add("dtstamp", now)
+    t["sequence"] = int(t.get("sequence", 0)) + 1
 
 
 class Store(Protocol):
@@ -48,8 +79,9 @@ def _done(t: icalendar.Todo) -> bool:
 def _view(t: icalendar.Todo) -> dict[str, Any]:
     due = t.get("due")
     return {
-        "id": str(t["uid"]),
-        "title": str(t.get("summary", "")),
+        "id": short_id(str(t["uid"])),
+        "uid": str(t["uid"]),
+        "title": _bare(str(t.get("summary", ""))),
         "notes": str(t.get("description", "")),
         "due": due.dt.isoformat() if due else None,
         "done": _done(t),
@@ -71,10 +103,11 @@ def create(
         raise ToolError("due must be YYYY-MM-DD", code=INVALID) from None
     now = datetime.now(UTC)
     t = icalendar.Todo()
-    t.add("uid", f"sb-{uuid.uuid4()}")
+    uid = f"sb-{uuid.uuid4()}"
+    t.add("uid", uid)
     t.add("dtstamp", now)
     t.add("created", now)
-    t.add("summary", title)
+    t.add("summary", _titled(title, uid))
     t.add("status", "NEEDS-ACTION")
     origin = f"From {' '.join(source.split())[:80]}." + (f" {link}" if link else "")
     t.add("description", "\n\n".join(x for x in (notes.strip(), origin) if x))
@@ -103,16 +136,27 @@ def listing(store: Store, status: str, scope: str) -> list[dict[str, Any]]:
     return sorted(out, key=lambda v: (v["due"] or "9999", v["title"]))
 
 
-def _find(store: Store, uid: str, scope: str) -> tuple[icalendar.Calendar, icalendar.Todo]:
+def _find(store: Store, task_id: str, scope: str) -> tuple[icalendar.Calendar, icalendar.Todo]:
+    """A task by its short id or full UID, among the tasks this scope can see
+    (work learns nothing about personal ones: the same answer as a missing task)."""
+    task_id = task_id.strip()
+    short = task_id.lower().lstrip("#")
+    matches = []
     for ical in store.all():
         cal = icalendar.Calendar.from_ical(ical)
         todos = cal.walk("VTODO")
-        if not todos or str(todos[0]["uid"]) != uid:
+        if not todos or (scope == WORK and not _is_work(todos[0])):
             continue
-        if scope == WORK and not _is_work(todos[0]):
-            break  # the same answer as a missing task: work learns nothing about personal ones
-        return cal, todos[0]
-    raise ToolError(f"no such task: {uid}", code=INVALID)
+        uid = str(todos[0]["uid"])
+        if uid == task_id:
+            return cal, todos[0]
+        if SHORT_ID.fullmatch(short) and short_id(uid) == short:
+            matches.append((cal, todos[0]))
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        raise ToolError(f"{len(matches)} tasks share the id {short}; use the uid from list_tasks", code=INVALID)
+    raise ToolError(f"no such task: {task_id}", code=INVALID)
 
 
 def update(
@@ -139,8 +183,9 @@ def update(
         if len(note) > UPDATE_NOTE_MAX:
             raise ToolError(f"a note is at most {UPDATE_NOTE_MAX} characters", code=INVALID)
     cal, t = _find(store, uid, scope)
+    uid = str(t["uid"])
     if title is not None:
-        t["summary"] = title
+        t["summary"] = _titled(title, uid)
     if due_date is not None or clear_due:
         t.pop("due", None)
         if due_date is not None:
@@ -149,36 +194,42 @@ def update(
         stamp = datetime.now(UTC).date().isoformat()
         who = " ".join(source.split())[:80]
         t["description"] = f"{t.get('description', '')}\n\n{stamp}, from {who}: {note}".strip()
-    now = datetime.now(UTC)
-    t.pop("last-modified", None)
-    t.add("last-modified", now)
-    t.pop("dtstamp", None)
-    t.add("dtstamp", now)
-    t["sequence"] = int(t.get("sequence", 0)) + 1
+    _touch(t)
     store.replace(uid, cal.to_ical().decode())
     return _view(t)
 
 
 def complete(store: Store, uid: str, scope: str, note: str | None = None) -> dict[str, Any]:
     _scope(scope)
+    cal, t = _find(store, uid, scope)
+    if _done(t):
+        return _view(t)
+    t["status"] = "COMPLETED"
+    t.add("completed", datetime.now(UTC))
+    t["percent-complete"] = 100
+    if note and (n := " ".join(note.split())[:DONE_NOTE_MAX]):
+        t["description"] = f"{t.get('description', '')}\n\nDone: {n}".strip()
+    store.replace(str(t["uid"]), cal.to_ical().decode())
+    return _view(t)
+
+
+def stamp_ids(store: Store) -> int:
+    """Put the id on the end of every open task's title that lacks it (tasks
+    made in Super Productivity or before ids). Returns how many changed."""
+    changed = 0
     for ical in store.all():
         cal = icalendar.Calendar.from_ical(ical)
         todos = cal.walk("VTODO")
-        if not todos or str(todos[0]["uid"]) != uid:
+        if not todos or _done(todos[0]):
             continue
-        t = todos[0]
-        if scope == WORK and not _is_work(t):
-            break  # the same answer as a missing task: work learns nothing about personal ones
-        if _done(t):
-            return _view(t)
-        t["status"] = "COMPLETED"
-        t.add("completed", datetime.now(UTC))
-        t["percent-complete"] = 100
-        if note and (n := " ".join(note.split())[:DONE_NOTE_MAX]):
-            t["description"] = f"{t.get('description', '')}\n\nDone: {n}".strip()
-        store.replace(uid, cal.to_ical().decode())
-        return _view(t)
-    raise ToolError(f"no such task: {uid}", code=INVALID)
+        t, uid = todos[0], str(todos[0]["uid"])
+        summary = str(t.get("summary", ""))
+        if summary.strip() and summary != _titled(summary, uid):
+            t["summary"] = _titled(summary, uid)
+            _touch(t)
+            store.replace(uid, cal.to_ical().decode())
+            changed += 1
+    return changed
 
 
 def caldav_client(cfg: Config, *, timeout: int = 30):

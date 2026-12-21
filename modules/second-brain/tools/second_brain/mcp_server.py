@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import signal
+import sys
 import threading
 import time
 from collections import defaultdict, deque
@@ -448,7 +449,8 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
     @app.tool()
     @_errors
     def list_tasks(status: str = "open", agent: str | None = None) -> list[dict[str, Any]]:
-        """The owner's tasks: status open or done."""
+        """The owner's tasks: status open or done. Each has a short `id` (e.g. 3fa9c):
+        show it as #<id> so the owner can name a task, and pass it back as task_id."""
         return api.list_tasks(cfg, who(agent), task_store(), status)
 
     @app.tool()
@@ -458,13 +460,14 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
         note: str | None = None, agent: str | None = None,
     ) -> dict[str, Any]:  # fmt: skip
         """Retitle a task, move its due date (YYYY-MM-DD) or clear it, or append a dated note.
+        task_id: its short id (e.g. 3fa9c) or full uid.
         Existing notes are kept; tasks are never deleted here."""
         return api.update_task(cfg, writer(agent), task_store(), task_id, title, due, clear_due, note)
 
     @app.tool()
     @_errors
     def complete_task(task_id: str, note: str | None = None, agent: str | None = None) -> dict[str, Any]:
-        """Mark a task done, optionally with a closing note."""
+        """Mark a task done, optionally with a closing note. task_id: short id or uid."""
         return api.complete_task(cfg, writer(agent), task_store(), task_id, note)
 
     @app.tool()
@@ -519,6 +522,9 @@ def local_app(cfg: Config, **kwargs: Any) -> Any:
     )
 
 
+TASK_STAMP_SECONDS = 600
+
+
 def main() -> None:
     cfg = config()
     env = os.environ.get
@@ -539,10 +545,25 @@ def main() -> None:
             timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS,
         )))
 
+    async def stamp_task_ids() -> None:
+        """Every few minutes, the id into the titles of tasks made elsewhere."""
+        while True:
+            try:
+                if n := await asyncio.to_thread(lambda: tasks.stamp_ids(tasks.CalDAVStore(cfg))):
+                    print(f"sba-mcp: put the id in {n} task title(s)", file=sys.stderr, flush=True)
+            except Exception as err:  # Nextcloud down: try again next round
+                print(f"sba-mcp: task ids not stamped: {err}", file=sys.stderr, flush=True)
+            await asyncio.sleep(TASK_STAMP_SECONDS)
+
     async def run() -> None:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, lambda: [setattr(s, "should_exit", True) for s in servers])
-        await asyncio.gather(*(s.serve() for s in servers))
+        stamper = asyncio.create_task(stamp_task_ids()) if cfg.caldav_url else None
+        try:
+            await asyncio.gather(*(s.serve() for s in servers))
+        finally:
+            if stamper:
+                stamper.cancel()
 
     asyncio.run(run())

@@ -89,7 +89,7 @@ Write two notes (`sba-write create`; if one exists from an earlier run today,
   with `scope: work`). Nothing personal, nothing company-specific.
 - `_meta/briefs/<YYYY-MM-DD>.md`, frontmatter `maintained_by: agent`,
   `access: personal`:
-  `## Personal`: items filed, list changes, tasks due or overdue.
+  `## Personal`: items filed, list changes, tasks due or overdue (each with its `#<id>`).
   `## Needs you`: items left in the inbox or dropped (labels, not contents), access
   proposals and tonight's shared/personal decisions, list-merge proposals, lint
   findings in the owner's notes. End with `[[_meta/briefs/<YYYY-MM-DD> work|Work brief]]`.

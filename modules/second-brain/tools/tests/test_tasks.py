@@ -155,7 +155,7 @@ def test_work_category_among_others():
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:sp\r\nBEGIN:VTODO\r\nUID:sp-1\r\nSUMMARY:From SP\r\n"
         "CATEGORIES:home\r\nCATEGORIES:work,x\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
     )
-    assert [x["id"] for x in tasks.listing(s, "open", "work")] == ["sp-1"]
+    assert [x["uid"] for x in tasks.listing(s, "open", "work")] == ["sp-1"]
 
 
 @pytest.mark.parametrize("due", ["tomorrow", "2026-13-01", "12/19/2026"])
@@ -188,10 +188,10 @@ def test_update_title_due_and_appended_note():
     assert out["title"] == "Check the 18TB drive (BIOS)" and out["due"] == "2026-01-10"
     assert out["notes"].startswith("reseat cables")  # nothing replaced
     assert out["notes"].rstrip().endswith("from hermes: Owner is away until the 8th.")
-    raw = s.items[t["id"]]
+    raw = s.items[t["uid"]]
     assert "SEQUENCE:1" in raw and "LAST-MODIFIED" in raw
     out = tasks.update(s, t["id"], "personal", "hermes", clear_due=True)
-    assert out["due"] is None and "SEQUENCE:2" in s.items[t["id"]]
+    assert out["due"] is None and "SEQUENCE:2" in s.items[t["uid"]]
 
 
 def test_update_keeps_scope_and_refuses_work_on_personal():
@@ -214,3 +214,50 @@ def test_bad_update(kwargs):
     with pytest.raises(ToolError) as err:
         tasks.update(s, t["id"], "personal", "c", **kwargs)
     assert err.value.code == INVALID
+
+
+def test_short_id_is_stable_and_finds_the_task_like_its_uid():
+    s = FakeStore()
+    t = tasks.create(s, "Deep clean the kitchen", scope="personal", source="c")
+    assert t["id"] == tasks.short_id(t["uid"]) and len(t["id"]) == 5
+    assert [x["id"] for x in tasks.listing(s, "open", "personal")] == [t["id"]]
+    assert tasks.update(s, f"#{t['id'].upper()}", "personal", "c", due="2026-12-28")["due"] == "2026-12-28"
+    assert tasks.complete(s, t["uid"], "personal")["done"] is True  # the full uid still works
+
+
+def test_short_id_collision_asks_for_the_uid_and_ignores_hidden_tasks(monkeypatch):
+    monkeypatch.setattr(tasks, "short_id", lambda uid: "aaaaa")
+    s = FakeStore()
+    mine = tasks.create(s, "Private", scope="personal", source="c")
+    work = tasks.create(s, "Review doc", scope="work", source="al")
+    # work sees only its own task, so the shared short id is not ambiguous there
+    assert tasks.update(s, "aaaaa", "work", "al", note="started")["uid"] == work["uid"]
+    with pytest.raises(ToolError) as err:
+        tasks.complete(s, "aaaaa", "personal")
+    assert err.value.code == INVALID and "use the uid" in str(err.value)
+    assert tasks.complete(s, mine["uid"], "personal")["done"] is True
+
+
+def test_the_stored_title_carries_the_id_and_the_view_does_not():
+    s = FakeStore()
+    t = tasks.create(s, "Deep clean the kitchen", scope="personal", source="c")
+    raw = icalendar.Calendar.from_ical(s.items[t["uid"]]).walk("VTODO")[0]
+    assert str(raw["summary"]) == f"Deep clean the kitchen [{t['id']}]"
+    assert t["title"] == "Deep clean the kitchen"
+    tasks.update(s, t["id"], "personal", "c", title="Deep clean the kitchen and oven")
+    raw = icalendar.Calendar.from_ical(s.items[t["uid"]]).walk("VTODO")[0]
+    assert str(raw["summary"]) == f"Deep clean the kitchen and oven [{t['id']}]"  # one tag, not two
+
+
+def test_stamp_ids_tags_open_tasks_made_elsewhere_once():
+    s = FakeStore()
+    s.add("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:sp\r\nBEGIN:VTODO\r\nUID:sp-1\r\nSUMMARY:From SP\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
+    s.add("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:sp\r\nBEGIN:VTODO\r\nUID:sp-2\r\nSUMMARY:Old\r\n"
+          "STATUS:COMPLETED\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")  # fmt: skip
+    mine = tasks.create(s, "Already tagged", scope="personal", source="c")
+    before = s.items[mine["uid"]]
+    assert tasks.stamp_ids(s) == 1
+    sp = icalendar.Calendar.from_ical(s.items["sp-1"]).walk("VTODO")[0]
+    assert str(sp["summary"]) == f"From SP [{tasks.short_id('sp-1')}]" and int(sp["sequence"]) == 1
+    assert "SUMMARY:Old\r\n" in s.items["sp-2"] and s.items[mine["uid"]] == before  # done and tagged: untouched
+    assert tasks.stamp_ids(s) == 0
