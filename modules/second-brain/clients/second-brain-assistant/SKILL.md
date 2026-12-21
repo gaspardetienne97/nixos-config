@@ -6,7 +6,7 @@ description: "The owner's Second Brain Assistant (the `sba` MCP server), their p
 # The owner's Second Brain Assistant
 
 The `sba` MCP server is the owner's Obsidian knowledge base, shared by all their
-agents. A nightly librarian files what you send. Pass `agent: "<your name>"` on
+agents. Hermes files what you send within minutes. Pass `agent: "<your name>"` on
 every call (`claude-code`, `codex`, `al`, `claude-app`, `chatgpt`): it is recorded
 with your writes.
 
@@ -18,11 +18,12 @@ writes and decides). The brief tells you what they filed lately and what is due.
 ## Save
 
 - A durable fact about the owner, a decision, a preference or a general lesson →
-  `remember(text, scope)`. One fact per call, in plain words, with any hedge kept
+  `remember(text, scope)`: filed into the notes within about 5 minutes. One fact
+  per call, in plain words, with any hedge kept
   ("is considering…").
 - "Add X to my <list>" → `add_to_list(list, item, note)`. `lists()` shows the names.
 - A link worth keeping → `capture(url, scope, comment)`: it becomes a source note
-  within about 15 minutes.
+  within about 5 minutes.
 - An action with a date or a "remind me" → `add_task(title, notes, due, scope)`;
   finished → `list_tasks()` then `complete_task(task_id, note)`.
 - A brain dump: split it yourself into tasks, list items, facts and links, and tell

@@ -415,7 +415,7 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
     @app.tool()
     @_errors
     def remember(text: str, scope: str, topic: str | None = None, agent: str | None = None) -> dict[str, Any]:
-        """Save a durable fact, preference, decision or general lesson; the nightly librarian files it.
+        """Save a durable fact, preference, decision or general lesson; it is filed into the notes within about 5 minutes.
         scope: personal or work. Never company specifics or secrets."""
         return api.remember(cfg, writer(agent), text, scope, topic)
 

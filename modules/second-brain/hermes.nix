@@ -294,16 +294,19 @@ in
         # monitor script's output is stable, so an unchanged queue skips the
         # agent. Both report only failures to Telegram.
         install -D -m 0755 ${pkgs.writeShellScript "inbox-queue.sh" ''
-          exec ${tools}/bin/sba-inbox list --kinds link,dump --ids-only
+          exec ${tools}/bin/sba-inbox list --kinds link,dump,fact --ids-only
         ''} "$HERMES_HOME/scripts/inbox-queue.sh"
-        # Every 5 minutes: links sent from Claude show up in Obsidian soon.
+        # Every 5 minutes: links and facts sent from Claude show up in Obsidian
+        # soon (facts used to wait for the 03:00 librarian, which still files
+        # whatever the sweep left).
         # An unchanged queue costs only the monitor script, not the agent.
         if ! grep -q 'sba-sweep' <<<"$jobs"; then
           hermes cron create '*/5 * * * *' 'Run the sweep skill.' --name sba-sweep \
-            --skill sweep --skill capture --monitor-script inbox-queue.sh \
+            --skill sweep --skill capture --skill librarian --monitor-script inbox-queue.sh \
             --deliver local --failure-deliver telegram
         else
-          hermes cron edit sba-sweep --schedule '*/5 * * * *' >/dev/null
+          hermes cron edit sba-sweep --schedule '*/5 * * * *' \
+            --skill sweep --skill capture --skill librarian >/dev/null
         fi
         if ! grep -q 'sba-librarian' <<<"$jobs"; then
           hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
