@@ -69,11 +69,16 @@ let
     # Container volumes (if any)
     "/var/lib/containers"
     "/var/lib/docker"
+  ] ++ lib.optionals config.modules.backup.enableDatabaseBackup [
+    # PostgreSQL dumps, written by database-backup.service
+    databaseDumps
   ] ++ lib.optionals config.modules.nixarr.enable [
     # Media apps' settings and databases (Sonarr, Radarr, Jellyfin, ...)
     mediaState
     mediaDbCopies
   ];
+
+  databaseDumps = "/vault/backups/databases";
 
   mediaState = config.nixarr.stateDir;
   mediaDbCopies = "/var/lib/media-db-copies";
@@ -221,24 +226,6 @@ in
         echo "Starting homelab backup at $(date)"
         ${lib.optionalString config.modules.nixarr.enable "${copyMediaDbs}"}
         
-        # Create database dumps before backup
-        ${lib.optionalString config.modules.backup.enableDatabaseBackup ''
-          echo "Creating database dumps..."
-          mkdir -p /tmp/db-dumps
-          
-          # PostgreSQL databases
-          sudo -u postgres pg_dumpall > /tmp/db-dumps/postgresql-all.sql
-          sudo -u postgres pg_dump nextcloud > /tmp/db-dumps/nextcloud.sql
-          sudo -u postgres pg_dump grafana > /tmp/db-dumps/grafana.sql
-          
-          # Redis dumps (if Redis is available)
-          if systemctl is-active redis > /dev/null 2>&1; then
-            redis-cli --rdb /tmp/db-dumps/redis-dump.rdb
-          fi
-          
-          echo "Database dumps created successfully"
-        ''}
-        
         # Create system state snapshot
         echo "Creating system state snapshot..."
         mkdir -p /tmp/system-state
@@ -268,7 +255,6 @@ in
         echo "Backup completed at $(date)"
         
         # Clean up temporary files
-        rm -rf /tmp/db-dumps
         rm -rf /tmp/system-state
         
         # Success is silent; a failure sends a Telegram alert (telegramAlerts.watchUnits).
@@ -316,6 +302,14 @@ in
       backupPrepareCommand = lib.optionalString config.modules.nixarr.enable "${copyMediaDbs}";
     };
     
+    # When both are due, let the dumps finish before restic reads them
+    systemd.services.restic-backups-homelab-local = lib.mkIf config.modules.backup.enableLocalBackup {
+      after = [ "database-backup.service" ];
+    };
+    systemd.services.restic-backups-homelab-remote = lib.mkIf config.modules.backup.enableRemoteBackup {
+      after = [ "database-backup.service" ];
+    };
+
     # Database Backup Service
     systemd.services.database-backup = lib.mkIf config.modules.backup.enableDatabaseBackup {
       description = "PostgreSQL Database Backup";
@@ -329,7 +323,7 @@ in
           set -euo pipefail
           export PATH="${lib.makeBinPath [ pkgs.postgresql pkgs.gzip ]}:$PATH"
           
-          BACKUP_DIR="/vault/backups/databases"
+          BACKUP_DIR="${databaseDumps}"
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
           
           # Create backup directory
