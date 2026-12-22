@@ -9,10 +9,6 @@
 }:
 let
   basePackages = (import ../base/home.nix { inherit config pkgs; }).home.packages;
-  emdashIcon = pkgs.fetchurl {
-    url = "https://raw.githubusercontent.com/generalaction/emdash/d137d9c768e766d8cc2804e7d896b03e20ac7e40/src/assets/images/emdash/app-icon-beta.png";
-    hash = "sha256-bb3sb/xHGkQZJVpMrZvId/xoaCfUMNUlrdeioxhIBNw=";
-  };
 in
 {
   imports = [
@@ -22,17 +18,6 @@ in
     {
       # alacritty.enable = true;
     };
-
-  xdg.dataFile."icons/hicolor/256x256/apps/emdash.png".source = emdashIcon;
-
-  xdg.desktopEntries.emdash = {
-    name = "Emdash";
-    exec = "/etc/profiles/per-user/${config.home.username}/bin/emdash";
-    icon = "emdash";
-    comment = "Run coding agents in parallel";
-    categories = [ "Development" ];
-    terminal = false;
-  };
 
   # Ensure icon themes are properly linked for GNOME to find them
   gtk.iconTheme.name = "Adwaita";
@@ -75,7 +60,6 @@ in
       # GNOME extension, which only existed in that flake.
       pkgs.chatgpt
       code-cursor
-      emdash
       # t3.codes -- minimal web GUI for coding agents. Provides two binaries,
       # `t3` (CLI) and `t3code-desktop` (the electron app), plus a desktop
       # entry. Note `t3` collides with the unrelated nixpkgs `t3` package, a

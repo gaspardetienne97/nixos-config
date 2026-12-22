@@ -87,11 +87,6 @@
     nix-vite-plus = {
       url = "github:ryoppippi/nix-vite-plus";
     };
-    # Emdash - parallel coding agents desktop app
-    # Pinned: upstream removed flake.nix after this commit
-    emdash = {
-      url = "github:generalaction/emdash/d137d9c768e766d8cc2804e7d896b03e20ac7e40";
-    };
     # Minecraft server management (server jars, whitelist, declarative config)
     nix-minecraft = {
       url = "github:Infinidoge/nix-minecraft";

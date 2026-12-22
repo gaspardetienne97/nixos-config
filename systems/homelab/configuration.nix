@@ -5,7 +5,6 @@
 {
   pkgs,
   config,
-  emdash,
   nix-minecraft,
   nix-agent,
   ...
@@ -346,7 +345,6 @@
     nix-minecraft.overlay
     (import ../../overlays/immich-go.nix)
     (import ../../overlays/sudo-mcp.nix)
-    ((import ../../overlays/emdash.nix) emdash)
   ];
 
   # List packages installed in system profile. To search, run:

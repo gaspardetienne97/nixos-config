@@ -60,10 +60,9 @@
       package = pkgs.caddy.withPlugins {
         plugins = [ "github.com/caddy-dns/cloudflare@v0.2.3" ];
         # Go module vendor hash; changes whenever the nixpkgs caddy version or
-        # the plugin's module graph moves. Re-pinned for caddy 2.11.9 on
-        # 2026-11-22 (was sha256-8KwWkxhCyz7c..., before that
-        # sha256-to0fhW7LWBoc...).
-        hash = "sha256-OIQoJ+Q7rfJkoy/H01L2lEDysOlYzl63s6pOrSj9LlQ=";
+        # the plugin's module graph moves. Re-pinned on 2026-12-22
+        # (was sha256-OIQoJ+Q7rfJk..., before that sha256-8KwWkxhCyz7c...).
+        hash = "sha256-4Y3JgKVCpB5BD9bh3g3Q70o/hbK7uU53QUR1meu+EeA=";
       };
 
       # Global configuration for all sites

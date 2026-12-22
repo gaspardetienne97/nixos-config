@@ -63,8 +63,8 @@ in
       # stores each provider's API key in its database.
       package = if gateway.enable then pkgs.tandoor-recipes.overrideAttrs (old: {
         postPatch = (old.postPatch or "") + ''
-          substituteInPlace cookbook/views/api.py \
-            --replace-fail 'import mimetypes' $'import mimetypes\nimport os' \
+          substituteInPlace cookbook/helper/ai_helper.py \
+            --replace-fail 'import ipaddress' $'import ipaddress\nimport os' \
             --replace-fail "'api_key': ai_provider.api_key," \
               "'api_key': os.environ['TANDOOR_LITELLM_KEY'] if ai_provider.url and ai_provider.url == os.environ.get('TANDOOR_LITELLM_URL') and ai_provider.model_name == 'openai/chatgpt' else ai_provider.api_key,"
         '';
