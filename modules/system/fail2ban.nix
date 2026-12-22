@@ -336,7 +336,7 @@
         echo
         
         echo "=== Database Statistics ==="
-        sqlite3 /var/lib/fail2ban/fail2ban.sqlite3 "SELECT jail, COUNT(*) as bans FROM bans WHERE timeofban > datetime('now', '-7 days') GROUP BY jail ORDER BY bans DESC;"
+        sqlite3 /var/lib/fail2ban/fail2ban.sqlite3 "SELECT jail, COUNT(*) as bans FROM bans WHERE timeofban > unixepoch('now', '-7 days') GROUP BY jail ORDER BY bans DESC;"
       '';
       mode = "0755";
     };
@@ -344,6 +344,7 @@
     # Create a systemd timer for regular status reports
     systemd.services.fail2ban-status = {
       description = "Fail2ban Status Report";
+      path = [ config.services.fail2ban.package pkgs.sqlite ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.bash}/bin/bash /etc/fail2ban/scripts/status.sh";
