@@ -308,6 +308,16 @@ in
           hermes cron edit sba-sweep --schedule '*/5 * * * *' \
             --skill sweep --skill capture --skill librarian >/dev/null
         fi
+        # Deal watches. The monitor prints each watch's latest check time
+        # (08:00 and 19:00 Eastern unless a watch says otherwise), so the agent
+        # wakes once per check time, not every 15 minutes.
+        install -D -m 0755 ${pkgs.writeShellScript "deal-slots.sh" ''
+          exec ${tools}/bin/sba-deals slots
+        ''} "$HERMES_HOME/scripts/deal-slots.sh"
+        if ! grep -q 'sba-deals' <<<"$jobs"; then
+          hermes cron create '*/15 * * * *' 'Run the deals skill: check the watches that are due.' \
+            --name sba-deals --skill deals --monitor-script deal-slots.sh --deliver telegram
+        fi
         if ! grep -q 'sba-librarian' <<<"$jobs"; then
           hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
             --skill librarian --skill capture --deliver local --failure-deliver telegram

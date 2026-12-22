@@ -32,6 +32,7 @@ sba-source = "second_brain.cli:source_main"
 sba-watch = "second_brain.cli:watch_main"
 sba-docs = "second_brain.cli:docs_main"
 sba-recipes = "second_brain.cli:recipes_main"
+sba-deals = "second_brain.cli:deals_main"
 sba-money = "second_brain.cli:money_main"
 sba-lint = "second_brain.cli:lint_main"
 

@@ -691,6 +691,84 @@ def lint_main() -> None:
     run_cli(lambda: lint.report(config()))
 
 
+def deals_main() -> None:
+    p = _Parser(prog="sba-deals", description="Deal watches: listings under the owner's prices, with their price history.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="the watches")
+    for name, text in (("show", "a watch's full settings"), ("pause", "stop checking a watch"),
+                       ("resume", "check a paused watch again")):  # fmt: skip
+        sub.add_parser(name, help=text).add_argument("id")
+    new = sub.add_parser("create", help="a new watch from a JSON file (see the deals skill)")
+    new.add_argument("--file", required=True)
+    upd = sub.add_parser("update", help="replace a watch's settings (its listings are kept)")
+    upd.add_argument("id")
+    upd.add_argument("--file", required=True)
+    run = sub.add_parser("run", help="check a watch now, or the ones due (--due)")
+    run.add_argument("id", nargs="?")
+    run.add_argument("--due", action="store_true")
+    add = sub.add_parser("add", help="record a listing page found by search or sent by the owner")
+    add.add_argument("id")
+    add.add_argument("url")
+    add.add_argument("--item", help="which item of the watch (default: matched from the title)")
+    add.add_argument("--note")
+    mark = sub.add_parser("mark", help="record a finding about a listing")
+    mark.add_argument("id")
+    mark.add_argument("key", help="the listing key, e.g. reverb:12345")
+    mark.add_argument("status", choices=["suspicious", "not_item", "verified", "sold", "ended", "removed"])
+    mark.add_argument("--note")
+    lst = sub.add_parser("listings", help="a watch's listings, cheapest first")
+    lst.add_argument("id")
+    lst.add_argument("--all", action="store_true", help="also sold, removed, suspicious, not-the-item and duplicate ones")
+    sub.add_parser("slots", help="plain text for Hermes' monitor script")
+    sub.add_parser("due", help="the watches whose check time has passed")
+    a = p.parse_args()
+
+    from . import deals, proposals
+
+    now = datetime.now(timezone.utc)
+    if a.cmd == "slots":  # plain text: a failure must change the output, not look like no watches
+        try:
+            print(deals.slots(config(), now))
+        except Exception as err:  # noqa: BLE001
+            print(f"sba-deals: {err}", file=sys.stderr)
+            sys.exit(1)
+        return
+
+    def spec(path: str) -> Any:
+        try:
+            return json.loads(Path(path).read_text())
+        except (OSError, ValueError) as err:
+            raise ToolError(f"cannot read the watch file: {err}", code=INVALID) from None
+
+    def go() -> Any:
+        cfg = config()
+        proposals.require_owner(cfg)
+        if a.cmd == "list":
+            return {"watches": deals.listing_watches(cfg)}
+        if a.cmd == "due":
+            return {"due": deals.due(cfg, now)}
+        if a.cmd == "show":
+            return deals.show(cfg, a.id)
+        if a.cmd in ("pause", "resume"):
+            return deals.set_active(cfg, a.id, a.cmd == "resume")
+        if a.cmd == "create":
+            return deals.create(cfg, spec(a.file), now)
+        if a.cmd == "update":
+            return deals.update(cfg, a.id, spec(a.file))
+        if a.cmd == "run":
+            if a.due == bool(a.id):
+                raise ToolError("give a watch id or --due", code=INVALID)
+            ids = deals.due(cfg, now) if a.due else [a.id]
+            return {"runs": [deals.run(cfg, w, now) for w in ids]}
+        if a.cmd == "add":
+            return deals.add_url(cfg, a.id, a.url, now, a.item, a.note)
+        if a.cmd == "mark":
+            return deals.mark(cfg, a.id, a.key, a.status, a.note)
+        return deals.listings(cfg, a.id, a.all)
+
+    run_cli(go)
+
+
 def watch_main() -> None:
     p = _Parser(prog="sba-watch", description="Watch web pages (prices, stock, text) in changedetection.io.")
     sub = p.add_subparsers(dest="cmd", required=True)
