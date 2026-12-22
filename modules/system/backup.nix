@@ -69,7 +69,51 @@ let
     # Container volumes (if any)
     "/var/lib/containers"
     "/var/lib/docker"
+  ] ++ lib.optionals config.modules.nixarr.enable [
+    # Media apps' settings and databases (Sonarr, Radarr, Jellyfin, ...)
+    mediaState
+    mediaDbCopies
   ];
+
+  mediaState = config.nixarr.stateDir;
+  mediaDbCopies = "/var/lib/media-db-copies";
+
+  # Downloaded again or rebuilt by the apps themselves
+  mediaExcludes = map (dir: "--exclude '${mediaState}/${dir}'") [
+    "*/cache"
+    "*/.cache"
+    "*/log"
+    "*/logs"
+    "*/MediaCover"
+    "jellyfin/data/transcodes"
+  ];
+
+  # The apps write to their SQLite databases while restic reads them, so a
+  # plain file copy can be inconsistent. Take a clean copy of each one first;
+  # restore a database from here. A failed copy never stops the backup.
+  copyMediaDbs = pkgs.writeShellScript "copy-media-dbs" ''
+    set -u
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.findutils pkgs.sqlite ]}
+    umask 077
+    src=''${1:-${mediaState}}
+    dest=''${2:-${mediaDbCopies}}
+    mkdir -p "$dest"
+    while IFS= read -r -d "" db; do
+      out="$dest/''${db#"$src"/}"
+      mkdir -p "$(dirname "$out")"
+      rm -f "$out.tmp"
+      if sqlite3 -cmd ".timeout 20000" "$db" ".backup '$out.tmp'" && [ -s "$out.tmp" ]; then
+        mv -f "$out.tmp" "$out"
+        echo "Copied database: $db"
+      else
+        rm -f "$out.tmp"
+        echo "WARNING: could not copy database: $db" >&2
+      fi
+    done < <(find "$src" \
+      \( -name Backups -o -name setup-backups -o -name cache -o -name .cache \) -prune -o \
+      -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) ! -name logs.db -print0)
+    exit 0
+  '';
 in
 {
   options.modules.backup = {
@@ -161,7 +205,7 @@ in
         "--exclude '*.tmp'"
         "--exclude '/var/lib/systemd/coredump'"
         "--exclude '/var/log/journal'"
-      ];
+      ] ++ lib.optionals config.modules.nixarr.enable mediaExcludes;
       
       # Check repository integrity
       checkOpts = [
@@ -175,6 +219,7 @@ in
       # Backup hooks
       backupPrepareCommand = ''
         echo "Starting homelab backup at $(date)"
+        ${lib.optionalString config.modules.nixarr.enable "${copyMediaDbs}"}
         
         # Create database dumps before backup
         ${lib.optionalString config.modules.backup.enableDatabaseBackup ''
@@ -264,9 +309,11 @@ in
         "--exclude '/var/tmp'"
         "--exclude '/tmp'"
         "--exclude '*.tmp'"
-      ];
+      ] ++ lib.optionals config.modules.nixarr.enable mediaExcludes;
       
       initialize = true;
+
+      backupPrepareCommand = lib.optionalString config.modules.nixarr.enable "${copyMediaDbs}";
     };
     
     # Database Backup Service
@@ -280,7 +327,7 @@ in
         ExecStart = pkgs.writeShellScript "database-backup" ''
           #!/bin/bash
           set -euo pipefail
-          export PATH="${pkgs.postgresql}/bin:$PATH"
+          export PATH="${lib.makeBinPath [ pkgs.postgresql pkgs.gzip ]}:$PATH"
           
           BACKUP_DIR="/vault/backups/databases"
           TIMESTAMP=$(date +%Y%m%d_%H%M%S)
