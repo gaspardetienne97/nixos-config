@@ -46,7 +46,10 @@ tool).
   `sba-recipes import --file '<cached path>'` (terminal `timeout: 240`; Tandoor's
   AI reads it). Same replies as for a link. To give a recipe a picture (one
   the owner points to, or one you found for a recipe that came as text), add
-  `--image '<picture URL>'`: a direct link to the image file, not the page.
+  `--image '<link>'`: an image link, or the page showing the dish (its own
+  picture is used). `picture_error` → the recipe is saved without one; say why.
+- To add or replace the picture of a recipe already saved:
+  `sba-recipes picture <id> '<image or page link>'` (terminal `timeout: 120`).
 - When the owner asks you to propose, suggest or request a change to how you
   work or to their setup (a feature, a fix, a new habit), record it for their
   review: `sba-proposals add '<the change, in one or two plain sentences>'`. Reply

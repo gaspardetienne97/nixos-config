@@ -652,7 +652,10 @@ def recipes_main() -> None:
     src.add_argument("--text-file", help="a file holding the recipe text")
     src.add_argument("--file", help="a photo or PDF the owner sent (its cached path)")
     imp.add_argument("--again", action="store_true", help="save it even if it was imported before")
-    imp.add_argument("--image", help="a picture link for the recipe (replaces the one found)")
+    imp.add_argument("--image", help="the recipe's picture: an image link, or a page showing it")
+    pic = sub.add_parser("picture", help="give a saved recipe a picture (replaces any it has)")
+    pic.add_argument("id", type=int)
+    pic.add_argument("image", help="an image link, or a web page whose own picture is used")
     args = p.parse_args()
 
     from . import mcp_local
@@ -674,6 +677,8 @@ def recipes_main() -> None:
 
         extra = {"again": args.again, **({"image": args.image} if args.image else {})}
         run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_import", {**source(), **extra}))
+    elif args.cmd == "picture":
+        run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_picture", {"id": args.id, "image": args.image}))
     else:
         run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_read", {"id": args.id}))
 

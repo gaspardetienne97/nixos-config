@@ -243,8 +243,8 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             or YouTube video), `text` (a recipe written out, e.g. pasted in a message), or
             `file` (a photo or PDF the owner sent on Telegram: its cached path). Text and
             files are read by Tandoor's AI import. A recipe saved before is reported, not
-            saved twice, unless again=true. `image`: a picture link to use for the recipe
-            (e.g. one found on the web for a recipe that came as text)."""
+            saved twice, unless again=true. `image`: the picture to use, as an image link
+            or a web page showing it (the page's own picture is used)."""
             writer(None)  # counts against the write rate limit
             if sum(x is not None for x in (url, text, file)) != 1:
                 raise ToolError("Give exactly one of url, text or file.", code=INVALID)
@@ -253,6 +253,14 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             if text is not None:
                 return recipes.import_ai(text=text, again=again, image=image)
             return recipes.import_ai(file=_upload(cfg, file or ""), again=again, image=image)
+
+        @app.tool()
+        @_errors
+        def recipes_picture(id: int, image: str) -> dict[str, Any]:  # noqa: A002
+            """Give a saved Tandoor recipe a picture, replacing any it has. `image`: an
+            image link, or a web page showing the dish (the page's own picture is used)."""
+            writer(None)  # counts against the write rate limit
+            return recipes.set_picture(id, image)
 
     if cfg.paperless_token_file:
         docs = paperless.Paperless(cfg.paperless_url, cfg.paperless_token_file, cfg.paperless_link)

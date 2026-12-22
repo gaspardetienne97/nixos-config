@@ -84,7 +84,7 @@ async def test_recipe_tools_are_hermes_only(cfg, tmp_path):
     token.touch()
     cfg = replace(cfg, tandoor_token_file=token)
     async with Client(mcp_server.build(cfg, local=True)) as client:
-        assert {t.name for t in (await client.list_tools()).tools} == TOOLS | {"recipes_search", "recipes_read", "recipes_import"}
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS | {"recipes_search", "recipes_read", "recipes_import", "recipes_picture"}
         result = await client.call_tool("recipes_search", {"query": "bread"})
         assert result.is_error and "waiting for an API token" in text_of(result)
     public = mcp_server.build(cfg, local=False, issuer="https://auth.test", public_url="https://mcp.test/mcp")

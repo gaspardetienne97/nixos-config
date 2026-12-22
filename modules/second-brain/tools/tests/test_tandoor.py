@@ -60,7 +60,9 @@ class FakeTandoor:
             return _Resp(200, {**self.scrape, "recipe": {**self.scrape["recipe"], "source_url": ""}})
         if (method, parts.path) == ("POST", "/api/recipe/"):
             return _Resp(201, {"id": 42, **json})
-        if (method, parts.path) == ("PUT", "/api/recipe/42/image/"):
+        if (method, parts.path) == ("GET", "/api/recipe/8/"):
+            return _Resp(200, {"id": 8, "name": "Fajitas", "description": "", "servings": 4, "steps": []})
+        if method == "PUT" and parts.path in ("/api/recipe/42/image/", "/api/recipe/8/image/"):
             return _Resp(200, {})
         return _Resp(404, {})
 
@@ -207,7 +209,24 @@ def test_ai_import_errors_are_explained(tan):
     assert err.value.code == INVALID
 
 
-def test_a_picture_link_replaces_the_found_one(tan):
+@pytest.fixture
+def web(monkeypatch):
+    """Picture links: .jpg answers as an image; pages carry og:image unless /bare."""
+    def content_type(url):
+        return "image/jpeg" if url.endswith(".jpg") else "text/html"
+
+    def fetch(url, max_bytes=None, user_agent=None):
+        if url.endswith("/gone"):
+            raise ToolError("fetch failed: 404")
+        meta = "" if url.endswith("/bare") else '<meta property="og:image" content="/wp/fajitas-1200.jpg">'
+        html = f"<html><head><title>Fajitas</title>{meta}</head><body>Fajitas</body></html>"
+        return common.Fetched(body=html.encode(), content_type="text/html; charset=utf-8", final_url=url, encoding="utf-8")
+
+    monkeypatch.setattr(common, "content_type", content_type)
+    monkeypatch.setattr(common, "fetch", fetch)
+
+
+def test_a_picture_link_replaces_the_found_one(tan, web):
     t, fake = tan
     t.import_ai(text="Fajitas\n1 lb steak\nSear.", image=" https://pics.example.com/fajitas.jpg ")
     assert fake.calls[-1][3] == {"image_url": (None, "https://pics.example.com/fajitas.jpg")}
@@ -229,3 +248,33 @@ def test_text_longer_than_tandoors_columns_is_cut_to_fit():
     ing = step["ingredients"][0]
     assert (len(ing["note"]), len(ing["food"]["name"]), ing["unit"]["name"]) == (256, 128, "cup")
     assert len(recipe["name"]) == 300  # the parse itself is left alone
+
+
+def test_a_recipe_page_link_gives_the_pages_own_picture(tan, web):
+    t, fake = tan
+    out = t.import_ai(text="Fajitas\n1 lb steak\nSear.", image="https://blog.example.com/sheet-pan-fajitas/")
+    assert fake.calls[-1][3] == {"image_url": (None, "https://blog.example.com/wp/fajitas-1200.jpg")}
+    assert out["picture"] is True
+
+
+def test_a_picture_that_cannot_be_found_still_saves_the_recipe(tan, web):
+    t, fake = tan
+    out = t.import_ai(text="Fajitas\n1 lb steak\nSear.", image="https://blog.example.com/bare")
+    assert out["imported"] is True and out["picture"] is False
+    assert "direct image link" in out["picture_error"]
+    assert not any(c[0] == "PUT" for c in fake.calls)
+
+
+def test_a_saved_recipe_gets_a_picture(tan, web):
+    t, fake = tan
+    out = t.set_picture(8, "https://blog.example.com/sheet-pan-fajitas/")
+    assert (out["id"], out["picture"], out["image"]) == (8, True, "https://blog.example.com/wp/fajitas-1200.jpg")
+    assert fake.calls[-1][:2] == ("PUT", "/api/recipe/8/image/")
+    t.set_picture(8, "https://pics.example.com/f.jpg")
+    assert fake.calls[-1][3] == {"image_url": (None, "https://pics.example.com/f.jpg")}
+    for bad, code in (("file:///etc/passwd", INVALID), ("https://blog.example.com/gone", None)):
+        with pytest.raises(ToolError) as err:
+            t.set_picture(8, bad)
+        assert code is None or err.value.code == code
+    with pytest.raises(ToolError):
+        t.set_picture(99, "https://pics.example.com/f.jpg")  # no such recipe

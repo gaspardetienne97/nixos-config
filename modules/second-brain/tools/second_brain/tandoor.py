@@ -5,9 +5,10 @@ import copy
 import json
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import requests
+import trafilatura
 
 from . import common
 from .common import INVALID, ToolError
@@ -39,6 +40,34 @@ def _fetch_page(url: str) -> str | None:
         if "html" in page.content_type or not page.content_type:
             return page.body.decode(page.encoding or "utf-8", errors="replace")
     return None
+
+
+PICTURE_PAGE_MAX_BYTES = 4 * 2**20
+
+
+def _picture(link: str) -> str:
+    """A direct image URL for `link`: the link itself when it is a picture, else
+    the picture the page names for itself (og:image or twitter:image), which is
+    what sharing the page would show. Tandoor's image endpoint only takes images."""
+    link = link.strip()
+    if urlsplit(link).scheme not in ("http", "https"):
+        raise ToolError("The picture must be an http(s) link.", code=INVALID)
+    if common.content_type(link).startswith("image/"):
+        return link
+    try:
+        page = common.fetch(link, PICTURE_PAGE_MAX_BYTES)
+    except ToolError:
+        raise ToolError("Could not open the picture link.") from None
+    if page.content_type.startswith("image/"):
+        return page.final_url
+    if page.content_type and "html" not in page.content_type:
+        raise ToolError("The picture link is neither an image nor a web page.")
+    html = page.body.decode(page.encoding or "utf-8", errors="replace")
+    meta = trafilatura.extract_metadata(html, default_url=page.final_url)
+    found = urljoin(page.final_url, meta.image.strip()) if meta and meta.image and meta.image.strip() else ""
+    if urlsplit(found).scheme not in ("http", "https"):
+        raise ToolError("That page names no picture; send a direct image link instead.")
+    return found
 
 
 # Tandoor's column limits (models.py, 2.7.2). Its parsers, the AI import above
@@ -250,7 +279,7 @@ class Tandoor:
         return self._save(body, url, again, image)
 
     def _save(self, body: dict[str, Any], source: str | None, again: bool, image: str | None = None) -> dict[str, Any]:
-        """Create the parsed recipe; `image` (an http(s) picture link) replaces the one found."""
+        """Create the parsed recipe; `image` (a picture, or a page showing one) replaces the one found."""
         if image is not None and urlsplit(image.strip()).scheme not in ("http", "https"):
             raise ToolError("The picture must be an http(s) link to an image.", code=INVALID)
         duplicates = body.get("duplicates") or []
@@ -266,20 +295,38 @@ class Tandoor:
         recipe = _numbered(body["recipe"])
         created = self._json(self._call("POST", "recipe/", json=recipe, timeout=IMPORT_TIMEOUT), 200, 201)
 
-        image = (image or "").strip() or recipe.get("image_url") or next(iter(body.get("images") or []), None)
-        picture = False
-        if image:
-            # Best effort: the recipe is saved either way.
-            try:
-                picture = self._call("PUT", f"recipe/{created['id']}/image/", files={"image_url": (None, image)},
-                                     timeout=IMPORT_TIMEOUT).status_code == 200  # fmt: skip
-            except ToolError:
-                picture = False
+        # The recipe is saved either way; a picture that fails is reported, not raised.
+        picture, why = False, None
+        try:
+            if image and image.strip():
+                picture = self._put_picture(created["id"], _picture(image))
+            elif found := recipe.get("image_url") or next(iter(body.get("images") or []), None):
+                picture = self._put_picture(created["id"], found)
+        except ToolError as err:
+            why = str(err)
         return {
             "imported": True,
             **self._summary(created),
             "ingredients": sum(len(s.get("ingredients") or []) for s in created.get("steps") or []),
             "steps": len(created.get("steps") or []),
             "picture": picture,
+            **({"picture_error": why} if why else {}),
             **({"source": source} if source else {}),
         }
+
+    def _put_picture(self, recipe_id: int, image_url: str) -> bool:
+        """Tandoor downloads the image and keeps its own copy."""
+        response = self._call("PUT", f"recipe/{recipe_id}/image/", files={"image_url": (None, image_url)},
+                              timeout=IMPORT_TIMEOUT)  # fmt: skip
+        return response.status_code == 200
+
+    def set_picture(self, recipe_id: int, link: str) -> dict[str, Any]:
+        """Give a saved recipe a picture (replacing any it has) from an image link,
+        or from a recipe page link, whose own picture is used."""
+        if recipe_id < 1:
+            raise ToolError("A recipe ID must be positive.", code=INVALID)
+        recipe = self._get(f"{recipe_id}/")
+        image_url = _picture(link)
+        if not self._put_picture(recipe_id, image_url):
+            raise ToolError("Tandoor could not download that picture.")
+        return {**self._summary(recipe), "picture": True, "image": image_url}
