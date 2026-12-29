@@ -30,6 +30,7 @@
     ../../modules/system/nixarr.nix
     ../../modules/system/grimmory.nix
     ../../modules/system/tandoor.nix
+    ../../modules/system/linkwarden.nix
     ../../modules/system/navidrome.nix
     ../../modules/system/immich.nix
     ../../modules/system/personal-website.nix
@@ -130,6 +131,12 @@
       tandoor = {
         enable = true;
         ownerUsername = "gaspardetienne97";
+      };
+      # Saved links at links.<domain>; article links sent to the assistant land here too.
+      linkwarden = {
+        enable = true;
+        ownerUsername = "gaspardetienne97";
+        ownerEmailSecret = "personal/email";
       };
       navidrome.enable = true;
       immich.enable = true;

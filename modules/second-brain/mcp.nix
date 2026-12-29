@@ -30,6 +30,8 @@ let
   # The owner's documents (modules/system/paperless.nix), as its `sba` user.
   documents = config.modules.paperless.enable or false;
   recipes = config.modules.tandoor.enable or false;
+  # Saved links; linkwarden-owner writes the token (modules/system/linkwarden.nix).
+  links = config.modules.linkwarden.enable or false;
   # Its own folder (tandoor-recipes' key service resets /var/lib/tandoor-secrets
   # to 0700): traversable, not listable; the file is the owner's, so it can be
   # written without root. sba-mcp gets it through LoadCredential and restarts
@@ -94,6 +96,11 @@ let
     SB_TANDOOR_URL = "http://127.0.0.1:${toString config.services.tandoor-recipes.port}";
     SB_TANDOOR_TOKEN_FILE = "%d/tandoor-token";
     SB_TANDOOR_LINK = "https://${config.homelab.services.tandoor.subdomain}.${domain}";
+  }
+  // lib.optionalAttrs links {
+    SB_LINKWARDEN_URL = "http://127.0.0.1:${toString config.services.linkwarden.port}";
+    SB_LINKWARDEN_TOKEN_FILE = "%d/linkwarden-token";
+    SB_LINKWARDEN_LINK = "https://${config.homelab.services.linkwarden.subdomain}.${domain}";
   }
   // lib.optionalAttrs money {
     SB_SURE_URL = "http://${config.modules.sure.apiAddress}";
@@ -235,6 +242,16 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
     script = "systemctl try-restart sba-mcp.service";
   };
 
+  systemd.paths.sba-mcp-linkwarden-token = lib.mkIf links {
+    wantedBy = [ "paths.target" ];
+    pathConfig.PathChanged = config.modules.linkwarden.tokenFile;
+  };
+  systemd.services.sba-mcp-linkwarden-token = lib.mkIf links {
+    description = "Restart sba-mcp with the new Linkwarden token";
+    serviceConfig.Type = "oneshot";
+    script = "systemctl try-restart sba-mcp.service";
+  };
+
   systemd.services.sba-mcp = {
     description = "Second Brain Assistant: the vault for every agent (MCP)";
     wantedBy = [ "multi-user.target" ];
@@ -271,6 +288,7 @@ lib.mkIf (cfg.enable && cfg.mcp.enable) {
           ]
           ++ lib.optional documents "paperless-token:${config.sops.secrets."sba/paperless_token".path}"
           ++ lib.optional recipes "tandoor-token:${tandoorToken}"
+          ++ lib.optional links "linkwarden-token:${config.modules.linkwarden.tokenFile}"
           ++ lib.optionals money [
             "sure-key:/var/lib/sure/secrets/sba-api-key"
             "sure-mcp-token:/var/lib/sure/secrets/mcp-token"

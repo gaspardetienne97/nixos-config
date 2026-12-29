@@ -78,6 +78,9 @@ class Config:
     tandoor_url: str = ""
     tandoor_token_file: Path | None = None
     tandoor_link: str = ""
+    linkwarden_url: str = ""
+    linkwarden_token_file: Path | None = None  # the assistant's API token, a credential
+    linkwarden_link: str = ""  # https://links.<domain>
     sure_url: str = "http://127.0.0.1:3010"
     sure_key_file: Path | None = None  # the owner's Sure API key for the assistant, a credential
     sure_link: str = ""  # https://finance.<domain>
@@ -149,6 +152,9 @@ def config() -> Config:
         tandoor_url=env("SB_TANDOOR_URL", ""),
         tandoor_token_file=_path_env("SB_TANDOOR_TOKEN_FILE"),
         tandoor_link=env("SB_TANDOOR_LINK", ""),
+        linkwarden_url=env("SB_LINKWARDEN_URL", ""),
+        linkwarden_token_file=_path_env("SB_LINKWARDEN_TOKEN_FILE"),
+        linkwarden_link=env("SB_LINKWARDEN_LINK", ""),
         sure_url=env("SB_SURE_URL", "http://127.0.0.1:3010"),
         sure_key_file=_path_env("SB_SURE_KEY_FILE"),
         sure_link=env("SB_SURE_LINK", ""),

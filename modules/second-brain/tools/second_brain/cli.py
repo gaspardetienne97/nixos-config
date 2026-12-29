@@ -683,6 +683,31 @@ def recipes_main() -> None:
         run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_read", {"id": args.id}))
 
 
+def links_main() -> None:
+    p = _Parser(prog="sba-links", description="The owner's saved links in Linkwarden.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    save = sub.add_parser("save", help="save a web page; Linkwarden archives a copy")
+    save.add_argument("url")
+    save.add_argument("--title")
+    save.add_argument("--tags", help="comma-separated")
+    save.add_argument("--description")
+    find = sub.add_parser("search")
+    find.add_argument("query", nargs="?", default="")
+    find.add_argument("--limit", type=int, default=10)
+    a = p.parse_args()
+
+    from . import mcp_local
+
+    if a.cmd == "search":
+        run_cli(lambda: {"links": mcp_local.call(
+            config().mcp_socket, "links_search", {"query": a.query, "limit": a.limit},
+        )})  # fmt: skip
+        return
+    tags = [t.strip() for t in (a.tags or "").split(",") if t.strip()]
+    args = {"url": a.url, "title": a.title, "tags": tags, "description": a.description}
+    run_cli(lambda: mcp_local.call(config().mcp_socket, "links_save", {k: v for k, v in args.items() if v}))
+
+
 def lint_main() -> None:
     _Parser(prog="sba-lint", description="Report broken links, shared notes linking personal ones, unindexed notes.").parse_args()
 

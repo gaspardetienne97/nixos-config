@@ -92,6 +92,19 @@ async def test_recipe_tools_are_hermes_only(cfg, tmp_path):
         assert {t.name for t in (await client.list_tools()).tools} == TOOLS
 
 
+async def test_link_tools_are_hermes_only(cfg, tmp_path):
+    token = tmp_path / "linkwarden-token"
+    token.touch()
+    cfg = replace(cfg, linkwarden_token_file=token)
+    async with Client(mcp_server.build(cfg, local=True)) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS | {"links_save", "links_search"}
+        result = await client.call_tool("links_save", {"url": "https://example.com/a"})
+        assert result.is_error and "no API token" in text_of(result)
+    public = mcp_server.build(cfg, local=False, issuer="https://auth.test", public_url="https://mcp.test/mcp")
+    async with Client(public) as client:
+        assert {t.name for t in (await client.list_tools()).tools} == TOOLS
+
+
 async def test_errors_reach_the_client_with_their_message(cfg):
     async with Client(mcp_server.build(cfg, local=True)) as c:
         r = await c.call_tool("read", {"path": "../etc/passwd"})

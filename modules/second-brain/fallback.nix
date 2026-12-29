@@ -27,7 +27,8 @@ let
   numCtx = 65536;
   changedetectionPort = config.services.changedetection-io.port or 5000;
   mcpPorts = lib.optional (config.modules.paperless.enable or false) config.services.paperless.port
-    ++ lib.optional (config.modules.tandoor.enable or false) config.services.tandoor-recipes.port;
+    ++ lib.optional (config.modules.tandoor.enable or false) config.services.tandoor-recipes.port
+    ++ lib.optional (config.modules.linkwarden.enable or false) config.services.linkwarden.port;
   chain = "sba-loopback";
   iptables = "${pkgs.iptables}/bin/iptables";
 in

@@ -43,7 +43,7 @@ def tracked(cfg):
 def test_every_console_script_resolves_to_a_cli_function():
     pyproject = Path(__file__).parent.parent / "pyproject.toml"
     scripts = tomllib.loads(pyproject.read_text())["project"]["scripts"]
-    assert len(scripts) == 27
+    assert len(scripts) == 28
     for name, target in scripts.items():
         module, func = target.split(":")
         assert module == "second_brain.cli", name
@@ -560,6 +560,21 @@ def test_docs_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
     assert calls[-1] == ("docs_update", {"id": 12, "access": "shared", "tags": ["Tax", "IRS"]})
     run(monkeypatch, capsys, cfg, ["sba-docs", "file", "/var/lib/hermes/.hermes/cache/images/x.jpg", "--title", "Lease"])
     assert calls[-1] == ("docs_file", {"path": "/var/lib/hermes/.hermes/cache/images/x.jpg", "title": "Lease", "access": "personal"})
+
+
+def test_links_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
+    from second_brain import mcp_local
+
+    calls = []
+    monkeypatch.setenv("SB_MCP_SOCKET", "/run/sba/mcp/hermes.sock")
+    monkeypatch.setattr(mcp_local, "call", lambda sock, tool, args: calls.append((tool, args)) or {"ok": tool})
+    url = "https://example.com/a"
+    code, _ = run(monkeypatch, capsys, cfg, ["sba-links", "save", url, "--title", "A", "--tags", "home-lab, nix ,"])
+    assert code == 0 and calls[-1] == ("links_save", {"url": url, "title": "A", "tags": ["home-lab", "nix"]})
+    run(monkeypatch, capsys, cfg, ["sba-links", "save", url])
+    assert calls[-1] == ("links_save", {"url": url})
+    _, out = run(monkeypatch, capsys, cfg, ["sba-links", "search", "nix"])
+    assert out == {"links": {"ok": "links_search"}} and calls[-1] == ("links_search", {"query": "nix", "limit": 10})
 
 
 def test_money_cli_maps_to_the_tools(monkeypatch, capsys, cfg):

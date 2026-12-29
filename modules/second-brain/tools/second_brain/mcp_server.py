@@ -33,7 +33,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from . import api, finance, mail, paperless, tandoor, tasks, watches
+from . import api, finance, linkwarden, mail, paperless, tandoor, tasks, watches
 from .common import INVALID, Config, ToolError, config
 
 WRITES_PER_10_MIN = 60
@@ -261,6 +261,25 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             image link, or a web page showing the dish (the page's own picture is used)."""
             writer(None)  # counts against the write rate limit
             return recipes.set_picture(id, image)
+
+    if local and cfg.linkwarden_token_file:
+        saved = linkwarden.Linkwarden(cfg.linkwarden_url, cfg.linkwarden_token_file, cfg.linkwarden_link)
+
+        @app.tool()
+        @_errors
+        def links_save(
+            url: str, title: str | None = None, tags: list[str] | None = None, description: str | None = None
+        ) -> dict[str, Any]:
+            """Save a web page into the owner's Linkwarden, which archives a copy of it.
+            A link saved before is reported (saved: false), not saved twice."""
+            writer(None)  # counts against the write rate limit
+            return saved.save(url, title, tags, description)
+
+        @app.tool()
+        @_errors
+        def links_search(query: str = "", limit: int = 10) -> list[dict[str, Any]]:
+            """Search the owner's saved links in Linkwarden (title, URL, description, tags)."""
+            return saved.search(query, limit)
 
     if cfg.paperless_token_file:
         docs = paperless.Paperless(cfg.paperless_url, cfg.paperless_token_file, cfg.paperless_link)
