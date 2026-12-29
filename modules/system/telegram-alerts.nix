@@ -69,15 +69,42 @@ in
           # deploy stops Hermes with exit 1, then starts it): no alert. A
           # failed oneshot, or a crash loop that gave up, is still down.
           scriptArgs = "%i";
-          path = [ config.systemd.package ];
+          path = [
+            config.systemd.package
+            pkgs.findutils
+          ];
+          # One message per problem, then a reminder every 6 hours while it goes
+          # on: a crash loop comes here every minute. It is a new problem if the
+          # unit ran for 5 minutes before failing, or last failed over 15 ago.
           script = ''
+            unit=$1
+            failed=$STATE_DIRECTORY/$unit.failed # touched at every failure
+            alerted=$STATE_DIRECTORY/$unit.alerted # touched when a message went out
+            recent() { [ -n "$(find "$1" -mmin "-$2" 2>/dev/null)" ]; }
+
+            # Microseconds since boot; 0 for a oneshot, which is never "active".
+            up=$(systemctl show -P ActiveEnterTimestampMonotonic "$unit")
+            down=$(systemctl show -P ActiveExitTimestampMonotonic "$unit")
+            if [ $((down - up)) -ge 300000000 ] || ! recent "$failed" 15; then
+              rm -f "$alerted"
+            fi
+            touch "$failed"
+
             sleep 60
-            if systemctl is-active --quiet "$1"; then
-              echo "$1 is running again; no alert"
+            if systemctl is-active --quiet "$unit"; then
+              echo "$unit is running again; no alert"
               exit 0
             fi
-            ${notify}/bin/homelab-notify "$1 failed. Logs: journalctl -u $1"
+            if recent "$alerted" 360; then
+              echo "$unit is still failing; already reported"
+              exit 0
+            fi
+            what=failed
+            if [ -e "$alerted" ]; then what="is still failing"; fi
+            ${notify}/bin/homelab-notify "$unit $what. Logs: journalctl -u $unit"
+            touch "$alerted"
           '';
+          serviceConfig.StateDirectory = "notify-failure";
           serviceConfig.Type = "oneshot";
         };
       };
