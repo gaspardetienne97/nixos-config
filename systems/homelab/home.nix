@@ -4,6 +4,7 @@
   claude-desktop,
   handy,
   nix-vite-plus,
+  nectarlink,
   orca,
   ...
 }:
@@ -38,6 +39,10 @@ in
     ];
   };
 
+  # NectarLink: like GSConnect, no firewall ports; pair over the tailnet.
+  # No daily usage count sent to its author.
+  home.sessionVariables.NECTARLINK_NO_DAILY_COUNT = "1";
+
   # OAuth sign-in opens https:// in the default browser and returns via codex://
   xdg.mimeApps.enable = true;
   xdg.mimeApps.defaultApplications = {
@@ -66,6 +71,7 @@ in
       # colorizing tee -- do not install both.
       pkgs.t3code
       orca.packages.${pkgs.stdenv.hostPlatform.system}.default
+      nectarlink.packages.${pkgs.stdenv.hostPlatform.system}.default
       freecad-wayland
       gimp
       # sqlite added here, not upstream: handy's own buildInputs omit it, and

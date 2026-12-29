@@ -391,6 +391,30 @@
         "type": "github"
       }
     },
+    "nectarlink": {
+      "inputs": {
+        "flake-utils": [
+          "flake-utils"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797207239,
+        "narHash": "sha256-BYSZc0yi/Y40btxmbasreTKGgRM6AV4aT4p0noFeyv4=",
+        "owner": "thtbee",
+        "repo": "nectarlink",
+        "rev": "b2ec322dbc6664f6ba0aa6a5bb4b5160770ad344",
+        "type": "github"
+      },
+      "original": {
+        "owner": "thtbee",
+        "ref": "v0.1.7",
+        "repo": "nectarlink",
+        "type": "github"
+      }
+    },
     "nix-agent": {
       "inputs": {
         "flake-utils": "flake-utils_3",
@@ -830,6 +854,7 @@
         "hermes-agent": "hermes-agent",
         "home-manager": "home-manager_2",
         "mcp-servers-nix": "mcp-servers-nix",
+        "nectarlink": "nectarlink",
         "nix-agent": "nix-agent",
         "nix-minecraft": "nix-minecraft",
         "nix-vite-plus": "nix-vite-plus",

@@ -83,6 +83,13 @@
       url = "github:cjpais/Handy/86263578dc480aa0ab7a8696575f611b90e5fd91";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # NectarLink: Android phone and desktop (notifications, messages, clipboard,
+    # files). Built from source at a stable release; bump the tag to update.
+    nectarlink = {
+      url = "github:thtbee/nectarlink/v0.1.7";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-utils.follows = "flake-utils";
+    };
     # Vite Plus CLI tool
     nix-vite-plus = {
       url = "github:ryoppippi/nix-vite-plus";
