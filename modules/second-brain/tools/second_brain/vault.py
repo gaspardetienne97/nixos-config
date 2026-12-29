@@ -22,7 +22,7 @@ from typing import Any, TypeVar
 import yaml
 
 from . import history
-from .common import CONFLICT, INVALID, Config, ToolError
+from .common import CONFLICT, INVALID, Config, ToolError, clean_links
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -201,7 +201,7 @@ def create(cfg: Config, rel: str, text: str) -> dict[str, Any]:
     check_writable(rel)
     if current(cfg, rel) is not None:
         raise ToolError(f"{rel} already exists; read it and append instead", code=CONFLICT)
-    return write(cfg, rel, text, exclusive=True, expected=ABSENT)
+    return write(cfg, rel, clean_links(text), exclusive=True, expected=ABSENT)
 
 
 def insert_under_heading(text: str, heading: str, line: str) -> str:
@@ -232,7 +232,7 @@ def append_learned(cfg: Config, rel: str, bullet: str, expected: str) -> dict[st
     text = _check_hash(cfg, rel, expected)
     if text is None:
         raise ToolError(f"no such note: {rel}; create it instead", code=INVALID)
-    body = " ".join(bullet.removeprefix("- ").split())  # one line: no injected headings
+    body = clean_links(" ".join(bullet.removeprefix("- ").split()))  # one line: no injected headings
     if not body:
         raise ToolError("empty bullet", code=INVALID)
     line = f"- {body}"
@@ -252,7 +252,7 @@ def replace(cfg: Config, rel: str, text: str, expected: str) -> dict[str, Any]:
         raise ToolError(f"{rel} is not agent-maintained; append under {LEARNED} instead", code=INVALID)
     if frontmatter(text).get("maintained_by") != "agent":
         raise ToolError("the new text must keep maintained_by: agent in its frontmatter", code=INVALID)
-    return write(cfg, rel, text, expected=expected)
+    return write(cfg, rel, clean_links(text), expected=expected)
 
 
 @_locked
@@ -265,7 +265,7 @@ def add_line(cfg: Config, rel: str, line: str) -> dict[str, Any]:
     """
     rel = normalize(rel)
     check_writable(rel)
-    body = " ".join(line.split())  # one line: no injected headings or frontmatter
+    body = clean_links(" ".join(line.split()))  # one line: no injected headings or frontmatter
     if not body:
         raise ToolError("empty line", code=INVALID)
     for attempt in range(ATTEMPTS):
@@ -300,7 +300,7 @@ def seed_meta(cfg: Config) -> list[str]:
 
 def search(cfg: Config, query: str, limit: int = 30) -> dict[str, Any]:
     """All terms must appear (path or body); filename matches rank higher."""
-    terms = [t.lower() for t in query.split()]
+    terms = [t.lower() for t in clean_links(query).split()]  # notes hold links without tracking
     if not terms:
         raise ToolError("empty query", code=INVALID)
     hits = []

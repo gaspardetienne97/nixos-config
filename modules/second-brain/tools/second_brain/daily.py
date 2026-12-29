@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import history, vault
-from .common import CONFLICT, INVALID, Config, ToolError
+from .common import CONFLICT, INVALID, Config, ToolError, clean_links
 
 # Folder, file name format and template mirror the owner's Periodic Notes
 # plugin settings (.obsidian/plugins/periodic-notes/data.json: folder
@@ -163,7 +163,7 @@ def _heal_yesterday(cfg: Config, day: date) -> bool:
 def add_thought(cfg: Config, thought: str, now: datetime | None = None) -> dict[str, Any]:
     """Append `- HH:MM thought` (one line) under Quick Captures in today's note."""
     now = now or datetime.now()
-    flat = " ".join(thought.split())  # one line: no injected headings
+    flat = clean_links(" ".join(thought.split()))  # one line: no injected headings
     if not flat:
         raise ToolError("empty thought", code=INVALID)
     today = now.date()

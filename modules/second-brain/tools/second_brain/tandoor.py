@@ -11,7 +11,7 @@ import requests
 import trafilatura
 
 from . import common, solver
-from .common import INVALID, ToolError
+from .common import INVALID, ToolError, without_tracking
 
 # The clients tried, in order, when a site refuses Tandoor's own fetch.
 FETCH_AGENTS = (
@@ -263,7 +263,7 @@ class Tandoor:
     def import_url(self, url: str, again: bool = False, image: str | None = None) -> dict[str, Any]:
         """Save the recipe on a web page (or a YouTube video) into Tandoor.
         A page already imported is not saved twice unless `again`."""
-        url = (url or "").strip()
+        url = without_tracking((url or "").strip())
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
             raise ToolError("Give the recipe's http(s) link.", code=INVALID)

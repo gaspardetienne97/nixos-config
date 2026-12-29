@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from .common import INVALID, ToolError
+from .common import INVALID, ToolError, without_tracking
 
 SAVE_TIMEOUT = 60  # Linkwarden reads the page's title before it answers
 # Its limits (PostLinkSchema, 2.16.2); longer text is refused with a 400.
@@ -27,8 +27,8 @@ MAX_PAGES = 40
 
 
 def _key(url: str) -> str:
-    """Two links with the same key are the same page: `www.` and a trailing slash aside."""
-    return url.strip().rstrip("/").replace("://www.", "://", 1)
+    """Two links with the same key are the same page: tracking, `www.` and a trailing slash aside."""
+    return without_tracking(url.strip()).rstrip("/").replace("://www.", "://", 1)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -113,15 +113,18 @@ class Linkwarden:
         return {r["collectionId"] for r in body["response"]}
 
     def _saved_before(self, url: str) -> dict[str, Any] | None:
-        for link in self._find(_key(url).split("://", 1)[1]):
-            if _key(link.get("url") or "") == _key(url):
-                return {"saved": False, **self._summary(link)}
+        address = _key(url).split("://", 1)[1]
+        # Also without the query: a tracking parameter inside the saved one hides it from the first search.
+        for query in dict.fromkeys((address, address.split("?")[0])):
+            for link in self._find(query):
+                if _key(link.get("url") or "") == _key(url):
+                    return {"saved": False, **self._summary(link)}
         return None
 
     def save(
         self, url: str, title: str | None = None, tags: list[str] | None = None, description: str | None = None
     ) -> dict[str, Any]:
-        url = url.strip()
+        url = without_tracking(url.strip())
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname or len(url) > URL_MAX:
             raise ToolError("a link must be an http(s) URL", code=INVALID)
@@ -196,7 +199,7 @@ class Feed:
             # The id is stored after each link: a crash queues one twice, never loses one.
             for link in wanted:
                 # The inbox's separator and spaces cannot be in its URLs.
-                url = link["url"].strip().replace("·", "%C2%B7").replace(" ", "%20")
+                url = without_tracking(link["url"].strip()).replace("·", "%C2%B7").replace(" ", "%20")
                 try:
                     queue(url, _clip(link.get("description") or "", TEXT_MAX))
                     queued += 1

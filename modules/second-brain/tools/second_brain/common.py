@@ -364,3 +364,49 @@ def run_cli(fn: Callable[[], Any]) -> None:
         emit({"error": f"internal error: {type(err).__name__}: {err}"})
         sys.exit(1)
     sys.stdout.write(out + "\n")
+
+
+# Added by mailers, ad networks and share buttons; the page is the same without them.
+_TRACKING = re.compile(
+    r"utm_\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|twclid|yclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok", re.I
+)
+# Medium's, on any domain its publications use. Elsewhere these names can matter, so the value decides.
+_TRACKING_PAIR = re.compile(r"gi=[0-9a-f]{12}|source=[^&]*---[^&]*")
+# Share codes whose names mean something else on other sites (YouTube's `t` is the start time).
+_YOUTUBE = {"si", "feature", "pp", "ab_channel"}
+_TWITTER = {"s", "t", "ref_src", "ref_url"}
+_TRACKING_AT = {
+    "youtube.com": _YOUTUBE, "youtu.be": _YOUTUBE, "x.com": _TWITTER, "twitter.com": _TWITTER,
+    "open.spotify.com": {"si"}, "instagram.com": {"igsh"}, "linkedin.com": {"trk", "trackingId", "rcm"},
+    "tiktok.com": {"_t", "_r", "is_from_webapp", "sender_device"},
+}  # fmt: skip
+# A link in a note's text. Parentheses only in pairs: a lone one closes a Markdown link.
+_LINK = re.compile(r"""https?://(?:[^\s<>"`|\[\]()]|\([^\s<>"`|\[\]()]*\))+""", re.I)
+
+
+def without_tracking(url: str) -> str:
+    """The URL without tracking parameters; everything else stays exactly as it was."""
+    rest, hash_, fragment = url.partition("#")
+    base, mark, query = rest.partition("?")
+    if not query:
+        return url
+    host = base.partition("://")[2].partition("/")[0].lower()
+    here = next((names for site, names in _TRACKING_AT.items() if f".{host}".endswith(f".{site}")), set())
+    pairs = query.split("&")
+    kept = [
+        p for p in pairs
+        if not (_TRACKING.fullmatch(name := p.split("=", 1)[0]) or name in here or _TRACKING_PAIR.fullmatch(p))
+    ]  # fmt: skip
+    if len(kept) == len(pairs):
+        return url
+    return base + (mark + "&".join(kept) if kept else "") + hash_ + fragment
+
+
+def clean_links(text: str) -> str:
+    """The text with tracking removed from every link in it."""
+
+    def clean(m: re.Match[str]) -> str:
+        url = m[0].rstrip(".,;:!?'*")  # the sentence's, not the link's
+        return without_tracking(url) + m[0][len(url) :]
+
+    return _LINK.sub(clean, text)

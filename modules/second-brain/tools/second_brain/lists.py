@@ -8,7 +8,7 @@ from datetime import date
 from typing import Any
 
 from . import history, vault
-from .common import CONFLICT, INVALID, Config, ToolError
+from .common import CONFLICT, INVALID, Config, ToolError, clean_links
 
 FOLDER = "30-Resources/Lists"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '’&(),.-]{0,59}")
@@ -56,10 +56,10 @@ def add(
     _rel(name)
     name = resolve(cfg, name)
     rel = _rel(name)
-    item = " ".join(item.split())
+    item = clean_links(" ".join(item.split()))
     if not item or len(item) > ITEM_MAX:
         raise ToolError(f"an item is 1 to {ITEM_MAX} characters", code=INVALID)
-    note = " ".join((note or "").split())[:ITEM_MAX]
+    note = clean_links(" ".join((note or "").split()))[:ITEM_MAX]
     who = " ".join(client.replace("(", "").replace(")", "").split())[:40] or "unknown"
     line = f"- [ ] {item}" + (f" — {note}" if note else "") + f" ({today or date.today().isoformat()}, {who})"
     with history.locked(cfg):

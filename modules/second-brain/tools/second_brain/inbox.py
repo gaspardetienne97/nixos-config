@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from . import history, vault
-from .common import INVALID, Config, ToolError
+from .common import INVALID, Config, ToolError, clean_links, without_tracking
 
 INBOX = "_meta/inbox.md"
 ARCHIVE = "_meta/inbox-archive/{month}.md"
@@ -63,10 +63,10 @@ def add(
     if topic and (t := _field(topic, 60)):
         parts.append("topic: " + t)
     if kind == "link":
-        parts.append(url)
+        parts.append(without_tracking(url))
     if body:
         parts.append(body)
-    line = "- " + SEP.join(parts)  # already one line: add_line stores it as is
+    line = clean_links("- " + SEP.join(parts))  # already clean and one line: add_line stores it as is
     vault.add_line(cfg, INBOX, line)
     return {"id": _id(line)}
 

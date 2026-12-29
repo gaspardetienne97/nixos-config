@@ -57,6 +57,15 @@ def test_a_link_saved_before_is_found_not_duplicated(lw):
     assert [c[0] for c in calls] == ["GET"] and calls[0][2]["params"]["searchQueryString"] == "example.com/essay"
 
 
+def test_tracking_does_not_make_a_link_new(lw):
+    client, calls, answers = lw
+    answers.append((200, {"data": {"links": [{**SAVED, "url": PAGE + "?gi=0a1b2c3d4e5f"}]}}))
+    assert client.save(PAGE)["id"] == 4
+    answers += [NONE, (200, {"data": {"links": [{**SAVED, "url": "https://example.com/p?utm_source=x&id=7"}]}})]
+    assert client.save("https://example.com/p?id=7")["id"] == 4
+    assert [c[2]["params"]["searchQueryString"] for c in calls[1:]] == ["example.com/p?id=7", "example.com/p"]
+
+
 def test_a_duplicate_that_search_misses_is_still_no_error(lw):
     client, _, answers = lw
     answers += [NONE, (409, {"response": "Link already exists"})]
@@ -123,6 +132,14 @@ def test_feed_starts_from_now_and_queues_each_new_link_once(feed):
     assert got == [("https://example.com/4", ""), ("https://example.com/5", "read this")]
     answers.append(_page(_link(5), _link(4)))
     assert f.queue_new(queue)["queued"] == 0 and len(got) == 2
+
+
+def test_feed_queues_the_address_without_tracking(feed):
+    f, answers, got, queue = feed
+    f._store(1, set())
+    answers += [_page(_link(2, url="https://example.com/a?gi=0a1b2c3d4e5f")), NO_FEEDS]
+    f.queue_new(queue)
+    assert got == [("https://example.com/a", "")]
 
 
 def test_feed_reads_every_page(feed):

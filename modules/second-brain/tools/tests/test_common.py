@@ -300,3 +300,40 @@ def test_redirect_location_is_decoded_like_requests_does(web):
     web.redirect("https://example.com/a", "/café".encode().decode("latin-1"))
     web.page("https://example.com/caf%C3%A9", b"ok")
     assert fetch("https://example.com/a").body == b"ok"
+
+
+@pytest.mark.parametrize(
+    "url, clean",
+    [
+        ("https://e.com/a?gi=0a1b2c3d4e5f", "https://e.com/a"),
+        ("https://e.com/a?id=7&utm_source=x&b=%20c+d#part", "https://e.com/a?id=7&b=%20c+d#part"),
+        ("https://e.com/a?source=rss----abc---4&fbclid=x", "https://e.com/a"),
+        ("https://e.com/a?gi=guitars&source=web", "https://e.com/a?gi=guitars&source=web"),
+        ("https://youtu.be/abc?si=XyZ&t=42", "https://youtu.be/abc?t=42"),
+        ("https://www.youtube.com/watch?v=abc&feature=shared&pp=x", "https://www.youtube.com/watch?v=abc"),
+        ("https://notyoutube.com/a?si=1&t=2", "https://notyoutube.com/a?si=1&t=2"),
+        ("https://x.com/u/status/1?s=20&t=ab", "https://x.com/u/status/1"),
+        ("https://e.com/a?", "https://e.com/a?"),
+        ("https://e.com/a#x?utm_source=y", "https://e.com/a#x?utm_source=y"),
+    ],
+)
+def test_without_tracking(url, clean):
+    from second_brain.common import without_tracking
+
+    assert without_tracking(url) == clean
+
+
+@pytest.mark.parametrize(
+    "text, clean",
+    [
+        ("see [a](https://e.com/a?utm_source=x), ok", "see [a](https://e.com/a), ok"),
+        ("read https://e.com/a?id=1&utm_source=x.\nsource_url: \"https://e.com/b?fbclid=1\"\n",
+         "read https://e.com/a?id=1.\nsource_url: \"https://e.com/b\"\n"),
+        ("<https://e.com/T_(x)?gclid=1> utm_source=x", "<https://e.com/T_(x)> utm_source=x"),
+        ("no links\r\n", "no links\r\n"),
+    ],
+)  # fmt: skip
+def test_clean_links(text, clean):
+    from second_brain.common import clean_links
+
+    assert clean_links(text) == clean and clean_links(clean) == clean

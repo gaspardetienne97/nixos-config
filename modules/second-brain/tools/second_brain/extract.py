@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from . import article, pdf, youtube
-from .common import INVALID, Config, ToolError, content_type, is_url, strip_cache_prefix
+from .common import INVALID, Config, ToolError, content_type, is_url, strip_cache_prefix, without_tracking
 
 YOUTUBE_HOSTS = {"youtube.com", "youtu.be", "music.youtube.com"}
 
@@ -84,6 +84,9 @@ def extract(cfg: Config, source: str) -> dict[str, Any]:
         got = pdf.extract_pdf(source)  # may turn out to be HTML
     else:
         got = article.extract_article(source, cfg.solver_url)  # may turn out to be a PDF
+    for key in ("source_url", "requested_url", "canonical_url"):  # one page, one address: how a repeat is found
+        if found := got["meta"].get(key):
+            got["meta"][key] = without_tracking(found)
     origin = got["meta"].get("source_url") or source
     rid = hashlib.sha256(origin.encode()).hexdigest()[:12]
     cfg.raw_dir.mkdir(parents=True, exist_ok=True)
