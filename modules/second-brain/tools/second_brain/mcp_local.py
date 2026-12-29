@@ -9,14 +9,16 @@ from typing import Any
 from .common import ToolError
 
 TIMEOUT = 60
+# A recipe import may wait on Tandoor's AI (180 s) or the browser helper (90 s).
+SLOW = {"recipes_import": 230}
 
 
-async def _call(sock: Path, tool: str, args: dict[str, Any]) -> Any:
+async def _call(sock: Path, tool: str, args: dict[str, Any], timeout: int) -> Any:
     import httpx2
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
 
-    http = httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(uds=str(sock)), timeout=TIMEOUT)
+    http = httpx2.AsyncClient(transport=httpx2.AsyncHTTPTransport(uds=str(sock)), timeout=timeout)
     async with http, Client(streamable_http_client("http://localhost/mcp", http_client=http)) as c:
         r = await c.call_tool(tool, args)
     if r.is_error:
@@ -28,8 +30,9 @@ async def _call(sock: Path, tool: str, args: dict[str, Any]) -> Any:
 def call(sock: Path | None, tool: str, args: dict[str, Any]) -> Any:
     if sock is None:
         raise ToolError("SB_MCP_SOCKET is not set: Nextcloud tools go through sba-mcp")
+    timeout = SLOW.get(tool, TIMEOUT)
     try:
-        return asyncio.run(asyncio.wait_for(_call(sock, tool, args), TIMEOUT + 5))
+        return asyncio.run(asyncio.wait_for(_call(sock, tool, args, timeout), timeout + 5))
     except ToolError:
         raise
     except (OSError, TimeoutError) as err:

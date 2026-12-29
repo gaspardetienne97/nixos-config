@@ -30,6 +30,7 @@
     ../../modules/system/nixarr.nix
     ../../modules/system/grimmory.nix
     ../../modules/system/tandoor.nix
+    ../../modules/system/flaresolverr.nix
     ../../modules/system/linkwarden.nix
     ../../modules/system/navidrome.nix
     ../../modules/system/immich.nix

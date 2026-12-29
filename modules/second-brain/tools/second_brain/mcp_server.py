@@ -219,7 +219,7 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             return watcher.remove(uuid)
 
     if local and cfg.tandoor_token_file:
-        recipes = tandoor.Tandoor(cfg.tandoor_url, cfg.tandoor_token_file, cfg.tandoor_link)
+        recipes = tandoor.Tandoor(cfg.tandoor_url, cfg.tandoor_token_file, cfg.tandoor_link, cfg.solver_url)
 
         @app.tool()
         @_errors
@@ -264,6 +264,7 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
 
     if local and cfg.linkwarden_token_file:
         saved = linkwarden.Linkwarden(cfg.linkwarden_url, cfg.linkwarden_token_file, cfg.linkwarden_link)
+        feed = linkwarden.Feed(saved, cfg.state_dir / "linkwarden-feed.json")
 
         @app.tool()
         @_errors
@@ -273,7 +274,15 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
             """Save a web page into the owner's Linkwarden, which archives a copy of it.
             A link saved before is reported (saved: false), not saved twice."""
             writer(None)  # counts against the write rate limit
-            return saved.save(url, title, tags, description)
+            return feed.save(url, title, tags, description)
+
+        @app.tool()
+        @_errors
+        def links_queue_new() -> dict[str, Any]:
+            """Queue a note for each link the owner saved in Linkwarden itself since the
+            last call. Runs every 5 minutes on its own; no need to call it."""
+            caller = api.Caller("linkwarden", "personal")
+            return feed.queue_new(lambda url, comment: api.capture(cfg, caller, url, "personal", comment))
 
         @app.tool()
         @_errors

@@ -573,6 +573,8 @@ def test_links_cli_maps_to_the_tools(monkeypatch, capsys, cfg):
     assert code == 0 and calls[-1] == ("links_save", {"url": url, "title": "A", "tags": ["home-lab", "nix"]})
     run(monkeypatch, capsys, cfg, ["sba-links", "save", url])
     assert calls[-1] == ("links_save", {"url": url})
+    run(monkeypatch, capsys, cfg, ["sba-links", "queue-new"])
+    assert calls[-1] == ("links_queue_new", {})
     _, out = run(monkeypatch, capsys, cfg, ["sba-links", "search", "nix"])
     assert out == {"links": {"ok": "links_search"}} and calls[-1] == ("links_search", {"query": "nix", "limit": 10})
 

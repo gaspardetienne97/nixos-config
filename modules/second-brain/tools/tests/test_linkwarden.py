@@ -93,3 +93,84 @@ def test_search(lw):
     assert [x["id"] for x in client.search("essay", 1)] == [4]
     with pytest.raises(ToolError):
         client.search("essay", 0)
+
+
+def _link(i, url=None, **kw):
+    return {"id": i, "url": url or f"https://example.com/{i}", "collectionId": 1, "description": "", "tags": [], **kw}
+
+
+def _page(*links, cursor=None):
+    return (200, {"data": {"links": list(links), "nextCursor": cursor}})
+
+
+NO_FEEDS = (200, {"response": []})
+
+
+@pytest.fixture
+def feed(lw, tmp_path):
+    client, calls, answers = lw
+    got = []
+    f = linkwarden.Feed(client, tmp_path / "state" / "feed.json")
+    return f, answers, got, lambda url, comment: got.append((url, comment))
+
+
+def test_feed_starts_from_now_and_queues_each_new_link_once(feed):
+    f, answers, got, queue = feed
+    answers.append(_page(_link(3), _link(2)))
+    assert f.queue_new(queue) == {"queued": 0, "skipped": 0} and not got
+    answers += [_page(_link(5, description="read  this"), _link(4), _link(3)), NO_FEEDS]
+    assert f.queue_new(queue) == {"queued": 2, "skipped": 0}
+    assert got == [("https://example.com/4", ""), ("https://example.com/5", "read this")]
+    answers.append(_page(_link(5), _link(4)))
+    assert f.queue_new(queue)["queued"] == 0 and len(got) == 2
+
+
+def test_feed_reads_every_page(feed):
+    f, answers, got, queue = feed
+    f._store(1, set())
+    answers += [_page(_link(4), _link(3), cursor=3), _page(_link(2), _link(1)), NO_FEEDS]
+    assert f.queue_new(queue)["queued"] == 3
+
+
+def test_feed_leaves_out_what_the_owner_did_not_pick(feed):
+    f, answers, got, queue = feed
+    f._store(1, set())
+    answers += [NONE, (200, {"response": {**SAVED, "id": 2}})]
+    f.save(PAGE)  # the assistant's own
+    new = [
+        _link(8), _link(7, url="https://example.com/a b·c"), _link(6, tags=[{"name": "No-Note"}]),
+        _link(5, collectionId=9), _link(4, importDate="2020-01-01T00:00:00Z"), {**_link(3), "url": None}, _link(2),
+    ]  # fmt: skip
+    answers += [_page(*new), (200, {"response": [{"id": 1, "collectionId": 9}]})]
+    assert f.queue_new(queue) == {"queued": 2, "skipped": 5}
+    assert [u for u, _ in got] == ["https://example.com/a%20b%C2%B7c", "https://example.com/8"]
+
+
+def test_feed_ignores_a_bulk_import(feed):
+    f, answers, got, queue = feed
+    f._store(0, set())
+    many = [_link(i) for i in range(linkwarden.BULK + 1, 0, -1)]
+    answers += [_page(*many), NO_FEEDS]
+    assert f.queue_new(queue)["queued"] == 0 and not got
+    assert f._load() == (linkwarden.BULK + 1, set())
+
+
+def test_feed_retries_after_a_failure_and_passes_over_a_refused_url(feed):
+    f, answers, got, _ = feed
+    f._store(0, set())
+
+    def queue(url, comment):
+        if url.endswith("/1"):
+            raise ToolError("a link needs an http(s) url", code=INVALID)
+        if url.endswith("/3") and len(got) == 1:
+            got.append("busy")
+            raise ToolError("vault is busy")
+        got.append(url)
+
+    page = _page(_link(3), _link(2), _link(1))
+    answers += [page, NO_FEEDS]
+    with pytest.raises(ToolError, match="busy"):
+        f.queue_new(queue)
+    answers += [page, NO_FEEDS]
+    f.queue_new(queue)
+    assert got == ["https://example.com/2", "busy", "https://example.com/3"]

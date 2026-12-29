@@ -1,6 +1,15 @@
 """The owner's saved links in Linkwarden: save a page (it archives a copy by
-itself, in the background) and search. Nothing here changes or deletes a link."""
+itself, in the background) and search. Nothing here changes or deletes a link.
 
+`Feed` hands the links the owner saves in Linkwarden itself (its app or browser
+extension) to the vault's inbox, where the sweep turns them into notes."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,6 +21,9 @@ from .common import INVALID, ToolError
 SAVE_TIMEOUT = 60  # Linkwarden reads the page's title before it answers
 # Its limits (PostLinkSchema, 2.16.2); longer text is refused with a 400.
 URL_MAX, TEXT_MAX, TAG_MAX = 2048, 2048, 50
+NO_NOTE = "no-note"  # a link the owner tags so gets no note
+BULK = 25  # more new links than this in one check is an import, not reading
+MAX_PAGES = 40
 
 
 def _key(url: str) -> str:
@@ -74,6 +86,32 @@ class Linkwarden:
             raise ToolError("limit must be between 1 and 25", code=INVALID)
         return [self._summary(link) for link in self._find(query.strip())[:limit]]
 
+    def newer_than(self, last: int) -> list[dict[str, Any]]:
+        """The links with a higher id, oldest first (as Linkwarden returns them)."""
+        out: list[dict[str, Any]] = []
+        cursor: int | None = None
+        for _ in range(MAX_PAGES):
+            params = {"sort": 0} | ({"cursor": cursor} if cursor else {})
+            code, body = self._call("GET", "search", params=params)
+            if code != 200:
+                raise ToolError(f"Linkwarden search returned HTTP {code}.")
+            page = body["data"]["links"]
+            out += [link for link in page if link["id"] > last]
+            cursor = body["data"].get("nextCursor")
+            if not cursor or not page or page[-1]["id"] <= last:
+                break
+        return sorted(out, key=lambda link: link["id"])
+
+    def newest_id(self) -> int:
+        return max((link["id"] for link in self._find("")), default=0)
+
+    def feed_collections(self) -> set[int]:
+        """Collections an RSS subscription fills: their links are not the owner's picks."""
+        code, body = self._call("GET", "rss")
+        if code != 200:
+            raise ToolError(f"Linkwarden's RSS list returned HTTP {code}.")
+        return {r["collectionId"] for r in body["response"]}
+
     def _saved_before(self, url: str) -> dict[str, Any] | None:
         for link in self._find(_key(url).split("://", 1)[1]):
             if _key(link.get("url") or "") == _key(url):
@@ -104,3 +142,76 @@ class Linkwarden:
         if code == 409:
             return {"saved": False, "source_url": url}
         raise ToolError(f"Linkwarden returned HTTP {code}: {str(body.get('response'))[:300]}")
+
+
+class Feed:
+    """Queues each link the owner saved in Linkwarden once. The state file holds the
+    last link id looked at, and the newer ids the assistant saved itself."""
+
+    def __init__(self, client: Linkwarden, state_file: Path):
+        self.client = client
+        self.state_file = state_file
+        # Held across a save, so a check never sees a link before its id is noted.
+        self._lock = threading.Lock()
+
+    def _load(self) -> tuple[int, set[int]] | None:
+        try:
+            state = json.loads(self.state_file.read_text())
+            return int(state["last"]), {int(i) for i in state["own"]}
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise ToolError(f"{self.state_file} is unreadable: {type(err).__name__}") from err
+
+    def _store(self, last: int, own: set[int]) -> None:
+        tmp = self.state_file.with_suffix(".tmp")
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"last": last, "own": sorted(i for i in own if i > last)}))
+        os.replace(tmp, self.state_file)
+
+    def save(self, *args: Any) -> dict[str, Any]:
+        with self._lock:
+            out = self.client.save(*args)
+            if out["saved"] and (state := self._load()):
+                self._store(state[0], state[1] | {out["id"]})
+            return out
+
+    def queue_new(self, queue: Callable[[str, str], Any]) -> dict[str, Any]:
+        """Call `queue(url, comment)` for each new link. The first run only notes where
+        Linkwarden stands: links from before it get no notes."""
+        with self._lock:
+            state = self._load()
+            if state is None:
+                self._store(self.client.newest_id(), set())
+                return {"queued": 0, "skipped": 0}
+            last, own = state
+            new = self.client.newer_than(last)
+            if not new:
+                return {"queued": 0, "skipped": 0}
+            feeds = self.client.feed_collections()
+            wanted = [link for link in new if link["id"] not in own and self._wants_note(link, feeds)]
+            if len(wanted) > BULK:
+                wanted = []
+            queued = 0
+            # The id is stored after each link: a crash queues one twice, never loses one.
+            for link in wanted:
+                # The inbox's separator and spaces cannot be in its URLs.
+                url = link["url"].strip().replace("·", "%C2%B7").replace(" ", "%20")
+                try:
+                    queue(url, _clip(link.get("description") or "", TEXT_MAX))
+                    queued += 1
+                except ToolError as err:
+                    if err.code != INVALID:  # a URL the inbox refuses must not block the rest
+                        raise
+                self._store(link["id"], own)
+            self._store(new[-1]["id"], own)
+            return {"queued": queued, "skipped": len(new) - queued}
+
+    @staticmethod
+    def _wants_note(link: dict[str, Any], feeds: set[int]) -> bool:
+        return (
+            (link.get("url") or "").strip().startswith(("http://", "https://"))  # not an uploaded file
+            and not link.get("importDate")
+            and link.get("collectionId") not in feeds
+            and not any(t["name"].strip().lower() == NO_NOTE for t in link.get("tags") or [])
+        )

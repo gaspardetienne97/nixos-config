@@ -1,7 +1,7 @@
 ---
 name: capture
 description: "DEFAULT when the owner sends a link (article, YouTube, PDF), a file, a voice note, a thought, a task, a list item or a brain dump to keep, and for 'undo <hash>': save it into the Obsidian vault (tasks into Nextcloud; article links into Linkwarden too) with the sba-* tools. Do not just summarize links in chat. Not for questions or chat, even about saved notes (answer those with sba-search and sba-read)."
-version: 2.2.0
+version: 2.2.1
 author: gaspard
 platforms: [linux]
 metadata:
@@ -89,7 +89,7 @@ to summarize; if you see some, add this to your reply:
 not sent files), before writing the note: `sba-links save '<meta.source_url>'
 --title '<title>' --tags '<the note's tags, comma-separated>'` (terminal `timeout: 90`).
 It keeps its own copy of the page. Put the returned `url` in the note as `archive:`.
-`saved: false` → it was there already: use its `url` the same way. An error never
+`saved: false` → it was there already: use its `url` the same way, and add the `tags` it has there to the note's. An error never
 stops the note: leave out `archive:` and say in the reply that Linkwarden failed.
 
 Path: `Sources/<YYYY-MM-DD> <Title>.md` (today; `date '+%F %H:%M'` if unsure). Title:

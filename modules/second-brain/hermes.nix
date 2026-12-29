@@ -31,6 +31,11 @@ let
       SB_STT_TIMEOUT = "3120";
       SB_PRIVATE_FOLDERS = builtins.toJSON cfg.privateFolders;
     }
+    // lib.optionalAttrs config.services.flaresolverr.enable {
+      # sba-extract's second try for pages behind a bot check (Medium, ...).
+      # Contained to the public internet by modules/system/flaresolverr.nix.
+      SB_SOLVER_URL = "http://127.0.0.1:${toString config.services.flaresolverr.port}";
+    }
     // lib.optionalAttrs cfg.mcp.enable {
       # Hybrid sba-search, and tasks through sba-mcp (mcp.nix).
       SB_OLLAMA_SOCKET = cfg.mcp.ollamaSocket;
@@ -292,8 +297,13 @@ in
       + lib.optionalString cfg.mcp.enable ''
         # Phase 2. The sweep runs only when the queue's ids change: the
         # monitor script's output is stable, so an unchanged queue skips the
-        # agent. Both report only failures to Telegram.
+        # agent. Both report only failures to Telegram; for the sweep that
+        # includes a link it could not make a note of (its reply).
         install -D -m 0755 ${pkgs.writeShellScript "inbox-queue.sh" ''
+          # Links the owner saved in Linkwarden itself join the queue first. A
+          # failure must not stop the sweep: the next check catches up.
+          ${lib.optionalString (config.modules.linkwarden.enable or false
+          ) "timeout 70 ${tools}/bin/sba-links queue-new >/dev/null 2>&1 || true"}
           exec ${tools}/bin/sba-inbox list --kinds link,dump,fact --ids-only
         ''} "$HERMES_HOME/scripts/inbox-queue.sh"
         # Every 5 minutes: links and facts sent from Claude show up in Obsidian
@@ -303,10 +313,10 @@ in
         if ! grep -q 'sba-sweep' <<<"$jobs"; then
           hermes cron create '*/5 * * * *' 'Run the sweep skill.' --name sba-sweep \
             --skill sweep --skill capture --skill librarian --monitor-script inbox-queue.sh \
-            --deliver local --failure-deliver telegram
+            --deliver telegram --failure-deliver telegram
         else
           hermes cron edit sba-sweep --schedule '*/5 * * * *' \
-            --skill sweep --skill capture --skill librarian >/dev/null
+            --skill sweep --skill capture --skill librarian --deliver telegram >/dev/null
         fi
         # Deal watches. The monitor prints each watch's latest check time
         # (08:00 and 19:00 Eastern unless a watch says otherwise), so the agent

@@ -83,7 +83,7 @@ def extract(cfg: Config, source: str) -> dict[str, Any]:
     elif kind == "pdf":
         got = pdf.extract_pdf(source)  # may turn out to be HTML
     else:
-        got = article.extract_article(source)  # may turn out to be a PDF
+        got = article.extract_article(source, cfg.solver_url)  # may turn out to be a PDF
     origin = got["meta"].get("source_url") or source
     rid = hashlib.sha256(origin.encode()).hexdigest()[:12]
     cfg.raw_dir.mkdir(parents=True, exist_ok=True)

@@ -86,7 +86,7 @@ def test_uppercase_scheme_is_fetched_as_a_url(monkeypatch, cfg):
     monkeypatch.setattr(extract, "content_type", lambda url: "text/html")
     seen = []
 
-    def fake_article(url):
+    def fake_article(url, solver_url=""):
         seen.append(url)
         return {"title": "T", "text": "body", "meta": {"type": "article", "source_url": url}}
 
@@ -110,7 +110,7 @@ def test_extract_saves_the_full_text_outside_the_vault(monkeypatch, cfg):
     monkeypatch.setattr(
         extract.article,
         "extract_article",
-        lambda url: {"title": "T", "text": "body text", "meta": {"type": "article", "source_url": "https://ex.com/a"}},
+        lambda url, _solver: {"title": "T", "text": "body text", "meta": {"type": "article", "source_url": "https://ex.com/a"}},
     )
     out = extract.extract(cfg, "https://ex.com/a?utm_source=x")
     raw = Path(out["raw_path"])
@@ -127,7 +127,7 @@ def test_extract_overwrites_the_raw_file_for_the_same_source(monkeypatch, cfg):
     monkeypatch.setattr(
         extract.article,
         "extract_article",
-        lambda url: {"title": "T", "text": next(texts), "meta": {"type": "article", "source_url": url}},
+        lambda url, _solver: {"title": "T", "text": next(texts), "meta": {"type": "article", "source_url": url}},
     )
     first = extract.extract(cfg, "https://ex.com/a")
     second = extract.extract(cfg, "https://ex.com/a")

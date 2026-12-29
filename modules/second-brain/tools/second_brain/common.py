@@ -81,6 +81,7 @@ class Config:
     linkwarden_url: str = ""
     linkwarden_token_file: Path | None = None  # the assistant's API token, a credential
     linkwarden_link: str = ""  # https://links.<domain>
+    solver_url: str = ""  # FlareSolverr, for pages behind a bot check
     sure_url: str = "http://127.0.0.1:3010"
     sure_key_file: Path | None = None  # the owner's Sure API key for the assistant, a credential
     sure_link: str = ""  # https://finance.<domain>
@@ -155,6 +156,7 @@ def config() -> Config:
         linkwarden_url=env("SB_LINKWARDEN_URL", ""),
         linkwarden_token_file=_path_env("SB_LINKWARDEN_TOKEN_FILE"),
         linkwarden_link=env("SB_LINKWARDEN_LINK", ""),
+        solver_url=env("SB_SOLVER_URL", ""),
         sure_url=env("SB_SURE_URL", "http://127.0.0.1:3010"),
         sure_key_file=_path_env("SB_SURE_KEY_FILE"),
         sure_link=env("SB_SURE_LINK", ""),
@@ -281,6 +283,12 @@ def _require_public(host: str, port: int) -> None:
         raise ToolError(f"fetch failed: {host} has no addresses")
 
 
+def require_public_url(url: str) -> None:
+    """Refuse a URL we would not fetch ourselves, before another program does."""
+    _, host, port = _connect_target(url)
+    _require_public(host, port)
+
+
 def _request(method: str, url: str, user_agent: str | None = None, **kwargs: Any) -> requests.Response:
     """One request, following up to MAX_REDIRECTS redirects by hand, each hop checked."""
     for _ in range(MAX_REDIRECTS + 1):
@@ -320,6 +328,8 @@ def fetch(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES, user_agent: str | None 
                 final_url=resp.url,
                 encoding=_declared_encoding(ctype, resp.encoding),
             )
+    except requests.HTTPError as err:
+        raise ToolError(f"fetch failed: {err}", http_status=err.response.status_code) from err
     except requests.RequestException as err:
         raise ToolError(f"fetch failed: {err}") from err
 

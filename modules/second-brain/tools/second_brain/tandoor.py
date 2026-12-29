@@ -10,7 +10,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import requests
 import trafilatura
 
-from . import common
+from . import common, solver
 from .common import INVALID, ToolError
 
 # The clients tried, in order, when a site refuses Tandoor's own fetch.
@@ -30,8 +30,9 @@ def _blocked(body: dict[str, Any]) -> bool:
     )
 
 
-def _fetch_page(url: str) -> str | None:
-    """The page's HTML from the first client the site serves; None if it refuses them all."""
+def _fetch_page(url: str, solver_url: str = "") -> str | None:
+    """The page's HTML from the first client the site serves, a real browser
+    (FlareSolverr) last; None if it refuses them all."""
     for agent in FETCH_AGENTS:
         try:
             page = common.fetch(url, PAGE_MAX_BYTES, user_agent=agent)
@@ -39,6 +40,11 @@ def _fetch_page(url: str) -> str | None:
             continue
         if "html" in page.content_type or not page.content_type:
             return page.body.decode(page.encoding or "utf-8", errors="replace")
+    if solver_url:
+        try:
+            return solver.fetch(solver_url, url).body.decode()
+        except ToolError:
+            pass
     return None
 
 
@@ -116,8 +122,9 @@ BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/1
 
 
 class Tandoor:
-    def __init__(self, url: str, token_file: Path, public_url: str):
+    def __init__(self, url: str, token_file: Path, public_url: str, solver_url: str = ""):
         self.url = url
+        self.solver_url = solver_url
         self.token_file = token_file
         self.public_url = public_url
 
@@ -266,7 +273,7 @@ class Tandoor:
             # The site refused Tandoor's fetch. Sites block different clients
             # (Budget Bytes refuses browser UAs, Allrecipes refuses curl), so
             # fetch the page here with each in turn and let Tandoor parse it.
-            html = _fetch_page(url)
+            html = _fetch_page(url, self.solver_url)
             if html is None:
                 raise ToolError("The recipe site refused the server's requests (bot protection), so nothing was imported.")
             body = self._parse({"url": url, "data": quote(html)})  # Tandoor unquotes `data`

@@ -178,6 +178,16 @@ def test_a_site_that_refuses_everyone_is_reported(tan, monkeypatch):
     assert [p for _, p, _, _ in fake.calls] == ["/api/recipe-from-source/"]
 
 
+def test_the_browser_helper_is_the_last_resort(tan, monkeypatch):
+    t, fake = tan
+    t.solver_url = "http://127.0.0.1:8191"
+    monkeypatch.setattr(tandoor.common, "fetch", lambda *a, **k: (_ for _ in ()).throw(ToolError("fetch failed: 403")))
+    page = common.Fetched(body=b"<html>lentils</html>", content_type="text/html", final_url=PAGE, encoding="utf-8")
+    monkeypatch.setattr(tandoor.solver, "fetch", lambda base, url: page)
+    assert t.import_url("https://cooking.example.com/guarded")["imported"] is True
+    assert fake.data == "%3Chtml%3Elentils%3C/html%3E"
+
+
 def test_pasted_text_goes_through_tandoors_ai_import(tan):
     t, fake = tan
     out = t.import_ai(text="  Lentil soup\n1 cup lentils\nSimmer. ")

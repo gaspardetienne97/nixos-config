@@ -10,7 +10,7 @@ import trafilatura
 from readability import Document
 from trafilatura.utils import decode_file
 
-from . import pdf
+from . import pdf, solver
 from .common import ToolError, fetch
 
 # Below this, trafilatura probably grabbed boilerplate rather than the article.
@@ -43,8 +43,13 @@ def _decode(body: bytes, encoding: str | None) -> str:
     return decode_file(body)
 
 
-def extract_article(url: str) -> dict[str, Any]:
-    got = fetch(url)
+def extract_article(url: str, solver_url: str = "") -> dict[str, Any]:
+    try:
+        got = fetch(url)
+    except ToolError as err:
+        if not solver_url or err.extra.get("http_status") not in solver.BLOCKED:
+            raise
+        got = solver.fetch(solver_url, url)
     # Routed here when HEAD said nothing (refused, or no .pdf in the path).
     if "pdf" in got.content_type or pdf.is_pdf(got.body):
         return pdf.extract_pdf_bytes(got.body, got.final_url, got.encoding)

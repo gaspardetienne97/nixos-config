@@ -691,6 +691,7 @@ def links_main() -> None:
     save.add_argument("--title")
     save.add_argument("--tags", help="comma-separated")
     save.add_argument("--description")
+    sub.add_parser("queue-new", help="queue notes for links the owner saved in Linkwarden itself (the sweep's monitor)")
     find = sub.add_parser("search")
     find.add_argument("query", nargs="?", default="")
     find.add_argument("--limit", type=int, default=10)
@@ -698,6 +699,9 @@ def links_main() -> None:
 
     from . import mcp_local
 
+    if a.cmd == "queue-new":
+        run_cli(lambda: mcp_local.call(config().mcp_socket, "links_queue_new", {}))
+        return
     if a.cmd == "search":
         run_cli(lambda: {"links": mcp_local.call(
             config().mcp_socket, "links_search", {"query": a.query, "limit": a.limit},
