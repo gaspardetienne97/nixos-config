@@ -29,7 +29,8 @@ let
   mcpPorts = lib.optional (config.modules.paperless.enable or false) config.services.paperless.port
     ++ lib.optional (config.modules.tandoor.enable or false) config.services.tandoor-recipes.port
     ++ lib.optional (config.modules.linkwarden.enable or false) config.services.linkwarden.port
-    ++ lib.optional config.services.flaresolverr.enable config.services.flaresolverr.port;
+    ++ lib.optional config.services.flaresolverr.enable config.services.flaresolverr.port
+    ++ lib.optional (config.modules.camofox.enable or false) config.modules.camofox.port;
   chain = "sba-loopback";
   iptables = "${pkgs.iptables}/bin/iptables";
 in

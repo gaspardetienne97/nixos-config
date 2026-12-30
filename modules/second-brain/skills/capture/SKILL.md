@@ -1,7 +1,7 @@
 ---
 name: capture
 description: "DEFAULT when the owner sends a link (article, YouTube, PDF), a file, a voice note, a thought, a task, a list item or a brain dump to keep, and for 'undo <hash>': save it into the Obsidian vault (tasks into Nextcloud; article links into Linkwarden too) with the sba-* tools. Do not just summarize links in chat. Not for questions or chat, even about saved notes (answer those with sba-search and sba-read)."
-version: 2.2.1
+version: 2.3.0
 author: gaspard
 platforms: [linux]
 metadata:
@@ -62,7 +62,10 @@ line ("Still transcribing; I'll reply when it's saved.") and nothing more until 
 result. Relay the error plainly; for `unusable transcript`, tell the owner the audio
 could not be transcribed usefully and save nothing (no note, no link-only note); for
 unsupported files ask for a PDF or plain text. A web page that cannot be extracted
-(exit 1) still goes into Linkwarden: `sba-links save '<url>'`, then tell the owner the
+(exit 1; every Reddit thread) → open it with `browser_navigate` and read it as the `research`
+skill says; if the whole text (for a thread: the post and its comments) is there, write
+it to a notes file and use that as `raw_path`, with the page's own title, author, site and
+date as `meta`, `kind: article` and the URL as `meta.source_url`. Still no text → it goes into Linkwarden all the same: `sba-links save '<url>'`, then tell the owner the
 link is saved there without a note, and why. If `meta.source_url` differs from the
 URL you searched, search it too.
 

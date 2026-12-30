@@ -81,7 +81,7 @@ def test_failures_are_plain(solved, monkeypatch):
 ])  # fmt: skip
 def test_reddit_is_refused_plainly_and_never_sent_to_the_browser(solved, url):
     asked, _ = solved
-    with pytest.raises(ToolError, match="send it as a PDF"):
+    with pytest.raises(ToolError, match="browser_navigate"):
         article.extract_article(url, SOLVER)
     assert asked == []
 

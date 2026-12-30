@@ -1,7 +1,7 @@
 ---
 name: sweep
 description: "Scheduled every 5 minutes: process the links, brain dumps and facts queued in the vault inbox by other agents and by Linkwarden. Not for messages from the owner."
-version: 1.2.0
+version: 1.2.1
 author: gaspard
 platforms: [linux]
 metadata:
@@ -26,7 +26,7 @@ you edit, or whom you message.
    `text` as My take. A `scope: work` item's note is `access: shared` unless its
    content is clearly personal (step 4's rule). Then
    `sba-inbox done '<id>' --outcome '→ [[<source note>]]'`. Already captured →
-   `--outcome 'already captured'`. The page itself cannot be used (HTTP 401, 403, 404, 410 or 451; the
+   `--outcome 'already captured'`. The page itself cannot be used, in the browser either (HTTP 401, 403, 404, 410 or 451; the
    site's bot check could not be passed; no readable text; an unusable transcript; an unsupported or
    refused address) → it will not work later either: make sure it is in Linkwarden
    (capture step 2), then `--outcome 'no note: <reason>'`, and report it (step 6).

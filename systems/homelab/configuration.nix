@@ -31,6 +31,7 @@
     ../../modules/system/grimmory.nix
     ../../modules/system/tandoor.nix
     ../../modules/system/flaresolverr.nix
+    ../../modules/system/camofox
     ../../modules/system/linkwarden.nix
     ../../modules/system/navidrome.nix
     ../../modules/system/immich.nix
@@ -54,6 +55,7 @@
       cloudflared.enable = true;
       fail2ban.enable = true;
       security.enable = true;
+      camofox.enable = true;
       monitoring.enable = true;
       backup.enable = true;
       #firefly.enable = true;

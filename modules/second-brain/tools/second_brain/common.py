@@ -312,12 +312,12 @@ def _request(method: str, url: str, user_agent: str | None = None, **kwargs: Any
 
 def _refuse_reddit(url: str) -> None:
     """Since late 2026 Reddit answers servers with a CAPTCHA or a login page, often as a
-    200, and its feeds and open API are closed. Say so, rather than read those pages."""
+    200, and its feeds and open API are closed. The assistant's browser does open threads."""
     host = (urlsplit(url).hostname or "").lower()
     if host in ("reddit.com", "redd.it") or host.endswith(".reddit.com"):  # i.redd.it serves pictures
         raise ToolError(
-            "Reddit does not let this server read threads (its bot check cannot be passed). "
-            "The owner can open the thread and send it as a PDF, or paste the comments."
+            "Reddit answers this tool with a bot check. Open the thread with the browser_navigate "
+            "tool instead; if that fails too, the owner can send it as a PDF or paste the comments."
         )
 
 

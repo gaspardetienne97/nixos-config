@@ -11,6 +11,7 @@
 let
   cfg = config.modules.secondBrain;
   hcfg = config.services.hermes-agent;
+  browser = config.modules.camofox;
   hermesHome = "${hcfg.stateDir}/.hermes";
   stateDir = "${hcfg.stateDir}/sba";
   notesDir = "${hcfg.stateDir}/workspace/notes";
@@ -78,6 +79,9 @@ in
         # Hermes' own file tools may only write its state; the vault changes
         # only through sba-write.
         HERMES_WRITE_SAFE_ROOT = hcfg.stateDir;
+      }
+      // lib.optionalAttrs browser.enable {
+        CAMOFOX_URL = "http://127.0.0.1:${toString browser.port}";
       };
       # TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS, TELEGRAM_HOME_CHANNEL.
       environmentFiles = [ config.sops.secrets."sba/telegram_env".path ];
@@ -169,8 +173,11 @@ in
           ];
         };
 
-        agent.disabled_toolsets = [
-          "browser"
+        # The browser_* tools drive modules/system/camofox, which runs apart from
+        # Hermes (own user, public internet only, signed in nowhere).
+        browser.cloud_provider = lib.optionalString browser.enable "camofox";
+
+        agent.disabled_toolsets = lib.optional (!browser.enable) "browser" ++ [
           "computer_use"
           "image_gen"
           "video_gen"
@@ -354,6 +361,13 @@ in
         RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
+
+    # The unit does not name config.yaml or AGENTS.md, and mounts the first
+    # read-only: without this a change to them alone never reaches the bot.
+    systemd.services.hermes-agent.restartTriggers = [
+      (builtins.toJSON hcfg.settings)
+      ./agent/AGENTS.md
+    ];
 
     systemd.services.hermes-agent.serviceConfig = sandbox // {
       # sba-mcp runs as the same user: its credentials (the Nextcloud app
