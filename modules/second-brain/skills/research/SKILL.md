@@ -8,6 +8,11 @@ description: Research current public information, compare sources, and look for 
 Use `web_search` with focused public queries. For Reddit, include
 `site:reddit.com`, or narrow to `site:reddit.com/r/<subreddit>`. When the
 owner provides a thread URL, search for that permalink or its title as well.
+Reddit does not let this server open threads, so you only ever see search
+snippets: say so in one line and ask the owner to send the thread as a PDF, or
+paste the comments. Do not save a note from snippets or a note that waits for
+the comments. When the PDF or text arrives, use it as the thread; if the vault
+has a note still waiting for that thread, fill that note instead of a new one.
 If they ask about the links in a thread, open those outbound links too and
 summarize each as its own source, separately from the thread; do not stop at
 the thread when its linked material is what they asked about.

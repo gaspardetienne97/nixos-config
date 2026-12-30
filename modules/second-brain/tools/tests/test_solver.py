@@ -74,3 +74,19 @@ def test_failures_are_plain(solved, monkeypatch):
     monkeypatch.setattr(common.requests, "post", down)
     with pytest.raises(ToolError, match="did not answer"):
         solver.fetch(SOLVER, URL)
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.reddit.com/r/x/comments/1/t/", "https://old.reddit.com/r/x/comments/1/", "https://redd.it/1", "https://reddit.com/r/x/s/ab",
+])  # fmt: skip
+def test_reddit_is_refused_plainly_and_never_sent_to_the_browser(solved, url):
+    asked, _ = solved
+    with pytest.raises(ToolError, match="send it as a PDF"):
+        article.extract_article(url, SOLVER)
+    assert asked == []
+
+
+def test_a_picture_on_reddits_image_host_still_loads(web):
+    web.host("i.redd.it", "93.184.216.34")
+    web.page("https://i.redd.it/a.png", b"png", Content_Type="image/png")
+    assert common.fetch("https://i.redd.it/a.png").body == b"png"

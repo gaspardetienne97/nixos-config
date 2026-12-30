@@ -310,8 +310,20 @@ def _request(method: str, url: str, user_agent: str | None = None, **kwargs: Any
     raise ToolError(f"too many redirects (more than {MAX_REDIRECTS})")
 
 
+def _refuse_reddit(url: str) -> None:
+    """Since late 2026 Reddit answers servers with a CAPTCHA or a login page, often as a
+    200, and its feeds and open API are closed. Say so, rather than read those pages."""
+    host = (urlsplit(url).hostname or "").lower()
+    if host in ("reddit.com", "redd.it") or host.endswith(".reddit.com"):  # i.redd.it serves pictures
+        raise ToolError(
+            "Reddit does not let this server read threads (its bot check cannot be passed). "
+            "The owner can open the thread and send it as a PDF, or paste the comments."
+        )
+
+
 def fetch(url: str, max_bytes: int = MAX_DOWNLOAD_BYTES, user_agent: str | None = None) -> Fetched:
     """GET with a browser-ish UA (or `user_agent`), redirects followed, public addresses only, and a size cap."""
+    _refuse_reddit(url)
     try:
         with _request("GET", url, user_agent=user_agent, stream=True) as resp:
             resp.raise_for_status()
