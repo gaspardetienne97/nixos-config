@@ -71,7 +71,7 @@ tool).
   AI reads it). Same replies as for a link. To give a recipe a picture (one
   the owner points to, or one you found for a recipe that came as text), add
   `--image '<link>'`: an image link, or the page showing the dish (its own
-  picture is used). `picture_error` → the recipe is saved without one; say why.
+  picture is used). `picture_error` → the recipe is saved without one; say why. `servings_note` → say the serving count is unknown and ask for it, not "1 serving".
 - To add or replace the picture of a recipe already saved:
   `sba-recipes picture <id> '<image or page link>'` (terminal `timeout: 120`).
 - When the owner asks you to propose, suggest or request a change to how you

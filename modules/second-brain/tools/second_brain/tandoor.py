@@ -3,6 +3,7 @@ import from a web page (Tandoor's own importer does the scraping)."""
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
@@ -91,24 +92,57 @@ def _clip(obj: dict[str, Any], limits: dict[str, int]) -> None:
             obj[field] = obj[field][: limit - 1].rstrip() + "…"
 
 
+# Fields that have a default in Tandoor but refuse null ("may not be null"):
+# left out, they get that default. Its parsers return null for what a page
+# does not say.
+RECIPE_DEFAULTED = ("servings", "servings_text", "working_time", "waiting_time", "diameter", "diameter_text",
+                    "internal", "show_ingredient_overview", "private", "keywords", "properties")  # fmt: skip
+STEP_DEFAULTED = ("name", "instruction", "time", "show_as_header", "show_ingredients_table")
+INGREDIENT_DEFAULTED = ("is_header", "no_amount")
+
+
+def _drop_nulls(obj: dict[str, Any], fields: tuple[str, ...]) -> None:
+    for field in fields:
+        if field in obj and obj[field] is None:
+            del obj[field]
+
+
+def _fill_servings(recipe: dict[str, Any]) -> None:
+    """A missing serving count is read from its text ("Serves 4-6" is 4)."""
+    if recipe.get("servings") is None and (found := re.search(r"\d+", recipe.get("servings_text") or "")):
+        if 0 < int(found.group()) <= 1000:
+            recipe["servings"] = int(found.group())
+
+
 def _numbered(recipe: dict[str, Any]) -> dict[str, Any]:
     """Ready for Tandoor's create endpoint, which refuses what its own parsers
     return: null step and ingredient `order` (numbered as its web importer
-    does) and text longer than its columns (cut to fit)."""
+    does), text longer than its columns (cut to fit), and null where it wants
+    a value (left to Tandoor's default)."""
     recipe = copy.deepcopy(recipe)
+    _fill_servings(recipe)
+    _drop_nulls(recipe, RECIPE_DEFAULTED)
     _clip(recipe, RECIPE_LIMITS)
     for keyword in recipe.get("keywords") or []:
         if isinstance(keyword, dict):
             _clip(keyword, {"name": KEYWORD_LIMIT})
     for i, step in enumerate(recipe.get("steps") or []):
         _clip(step, STEP_LIMITS)
+        _drop_nulls(step, STEP_DEFAULTED)
+        if step.get("ingredients") is None:
+            step["ingredients"] = []
         if step.get("order") is None:
             step["order"] = i
-        for j, ingredient in enumerate(step.get("ingredients") or []):
+        for j, ingredient in enumerate(step["ingredients"]):
             _clip(ingredient, INGREDIENT_LIMITS)
+            _drop_nulls(ingredient, INGREDIENT_DEFAULTED)
+            if ingredient.get("amount") is None:
+                ingredient["amount"] = 0  # required, and 0 is Tandoor's "no amount"
             for field, limit in NAME_LIMITS.items():
                 if isinstance(ingredient.get(field), dict):
                     _clip(ingredient[field], {"name": limit})
+                    if not ingredient[field].get("name"):
+                        ingredient[field] = None
             if ingredient.get("order") is None:
                 ingredient["order"] = j
     return recipe
@@ -317,6 +351,7 @@ class Tandoor:
             "ingredients": sum(len(s.get("ingredients") or []) for s in created.get("steps") or []),
             "steps": len(created.get("steps") or []),
             "picture": picture,
+            **({} if recipe.get("servings") else {"servings_note": "The recipe gave no serving count; Tandoor's default is shown."}),
             **({"picture_error": why} if why else {}),
             **({"source": source} if source else {}),
         }

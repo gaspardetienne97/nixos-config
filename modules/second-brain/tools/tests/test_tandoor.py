@@ -59,7 +59,9 @@ class FakeTandoor:
                 return _Resp(400, {"error": True, "msg": "The AI could not process your request. \n\nno recipe"})
             return _Resp(200, {**self.scrape, "recipe": {**self.scrape["recipe"], "source_url": ""}})
         if (method, parts.path) == ("POST", "/api/recipe/"):
-            return _Resp(201, {"id": 42, **json})
+            if "servings" in json and json["servings"] is None:
+                return _Resp(400, {"servings": ["This field may not be null."]})
+            return _Resp(201, {"id": 42, "servings": 1, **json})
         if (method, parts.path) == ("GET", "/api/recipe/8/"):
             return _Resp(200, {"id": 8, "name": "Fajitas", "description": "", "servings": 4, "steps": []})
         if method == "PUT" and parts.path in ("/api/recipe/42/image/", "/api/recipe/8/image/"):
@@ -258,6 +260,32 @@ def test_text_longer_than_tandoors_columns_is_cut_to_fit():
     ing = step["ingredients"][0]
     assert (len(ing["note"]), len(ing["food"]["name"]), ing["unit"]["name"]) == (256, 128, "cup")
     assert len(recipe["name"]) == 300  # the parse itself is left alone
+
+
+def test_a_recipe_without_a_serving_count_is_saved_and_says_so(tan):
+    t, fake = tan
+    fake.scrape["recipe"]["servings"] = None
+    out = t.import_url(PAGE)
+    assert out["imported"] is True and out["servings"] == 1 and "no serving count" in out["servings_note"]
+    fake.scrape["recipe"]["servings_text"] = "Serves 4-6"
+    out = t.import_url(PAGE)
+    assert out["servings"] == 4 and "servings_note" not in out
+
+
+def test_nulls_tandoor_refuses_are_left_to_its_defaults():
+    out = tandoor._numbered({
+        "name": "Soup", "description": None, "servings": None, "servings_text": None, "working_time": None,
+        "waiting_time": None, "keywords": None,
+        "steps": [{"name": None, "instruction": "Simmer.", "time": None, "ingredients": None},
+                  {"instruction": "Eat.", "ingredients": [
+                      {"food": {"name": "salt"}, "unit": {"name": None}, "amount": None, "note": None}]}],
+    })  # fmt: skip
+    assert out == {
+        "name": "Soup", "description": None,
+        "steps": [{"instruction": "Simmer.", "ingredients": [], "order": 0},
+                  {"instruction": "Eat.", "order": 1, "ingredients": [
+                      {"food": {"name": "salt"}, "unit": None, "amount": 0, "note": None, "order": 0}]}],
+    }  # fmt: skip
 
 
 def test_a_recipe_page_link_gives_the_pages_own_picture(tan, web):
