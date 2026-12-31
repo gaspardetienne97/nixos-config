@@ -11,7 +11,7 @@ import dataclasses
 import json
 import sys
 import traceback
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -521,6 +521,21 @@ def calendar_main() -> None:
     from . import mcp_local
 
     run_cli(lambda: mcp_local.call(config().mcp_socket, "calendar_agenda", {"days": a.days, "date": a.date}))
+
+
+def morning_main() -> None:
+    p = _Parser(prog="sba-morning", description="The morning briefing as plain text: calendar, tasks, what needs the owner.")
+    p.parse_args()
+
+    from . import mcp_local, morning
+
+    try:  # plain text for the cron: errors go to stderr, not JSON
+        cfg = config()
+        text = morning.message(cfg, lambda tool, args: mcp_local.call(cfg.mcp_socket, tool, args), date.today())
+    except ToolError as err:
+        print(f"sba-morning: {err}", file=sys.stderr)
+        sys.exit(err.code)
+    print(text)
 
 
 def mail_main() -> None:

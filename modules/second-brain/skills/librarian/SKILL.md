@@ -1,7 +1,7 @@
 ---
 name: librarian
 description: "Scheduled nightly: file the agents' inbox into notes, lists and tasks; decide access; lint; write the morning brief. Not for messages from the owner."
-version: 1.0.0
+version: 1.1.0
 author: gaspard
 platforms: [linux]
 metadata:
@@ -92,7 +92,9 @@ Write two notes (`sba-write create`; if one exists from an earlier run today,
   `## Personal`: items filed, list changes, tasks due or overdue (each with its `#<id>`).
   `## Needs you`: items left in the inbox or dropped (labels, not contents), access
   proposals and tonight's shared/personal decisions, list-merge proposals, lint
-  findings in the owner's notes. End with `[[_meta/briefs/<YYYY-MM-DD> work|Work brief]]`.
+  findings in the owner's notes. This section is sent to the owner's phone on weekday
+  mornings: one short bullet per thing they can act on, none for a check that found
+  nothing; no bullets left → `- Nothing.` End with `[[_meta/briefs/<YYYY-MM-DD> work|Work brief]]`.
 
 Link briefs by path: `[[<YYYY-MM-DD>]]` alone is the daily note. Then
 `sba-write thought` with `Brief: [[_meta/briefs/<YYYY-MM-DD>|morning brief]]`,

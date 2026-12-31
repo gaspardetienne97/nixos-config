@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Protocol
@@ -289,8 +290,9 @@ def calendar_agenda(cfg: Config, days: int, on: str | None = None, accounts=None
                 view(name, event) for event in read()
                 if str(event.get("status", "")).upper() != "CANCELLED"
             ]
-        except Exception:
-            # Provider errors can include the private subscription URL.
+        except Exception as err:
+            # Provider errors can include the private subscription URL; ours name only the cause.
+            print(f"calendar {name}: {err if isinstance(err, ToolError) else type(err).__name__}", file=sys.stderr)
             unavailable.append(name)
         else:
             events.extend(source_events)

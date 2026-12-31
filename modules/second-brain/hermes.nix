@@ -335,6 +335,14 @@ in
           hermes cron create '*/15 * * * *' 'Run the deals skill: check the watches that are due.' \
             --name sba-deals --skill deals --monitor-script deal-slots.sh --deliver telegram
         fi
+        # Weekdays 07:30, after the librarian's brief. A script, not the agent.
+        install -D -m 0755 ${pkgs.writeShellScript "morning.sh" ''
+          exec ${tools}/bin/sba-morning
+        ''} "$HERMES_HOME/scripts/morning.sh"
+        if ! grep -q 'sba-morning' <<<"$jobs"; then
+          hermes cron create '30 7 * * 1-5' --name sba-morning --no-agent \
+            --script morning.sh --deliver telegram
+        fi
         if ! grep -q 'sba-librarian' <<<"$jobs"; then
           hermes cron create '0 3 * * *' 'Run the librarian skill for today.' --name sba-librarian \
             --skill librarian --skill capture --deliver local --failure-deliver telegram
