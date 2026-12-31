@@ -100,11 +100,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # Hermes Agent (Nous Research): the personal knowledge agent, configured in
-    # modules/second-brain. Pinned to a reviewed revision.
+    # modules/second-brain. Pinned to a reviewed revision (v1.1.2).
     # Deliberately not following our nixpkgs: its uv2nix venv is built and
     # tested against the nixpkgs it locks.
     hermes-agent = {
-      url = "github:NousResearch/hermes-agent/7b761da2de4979e424510ca7022bf9527aa65b68";
+      url = "github:NousResearch/hermes-agent/d8778557d325ba4ad5c7da02ec9717c7e7b72e66";
     };
     # Centralized MCP server management
     mcp-servers-nix = {

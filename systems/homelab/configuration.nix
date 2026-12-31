@@ -180,6 +180,12 @@
         mcp.officeAccounts = [ "google" "outlook" "outlook-hotmail" "outlook-personal" ];
         # sba-mcp: the vault for every agent (Phase 2).
         mcp.enable = true;
+        # 443 on this name already serves the Woodshed Studio preview.
+        phone = {
+          enable = true;
+          host = "gaspards-nixos-home-server.tail0d0887.ts.net";
+          httpsPort = 8443;
+        };
         # Never visible to work agents, whatever a note's `access` says.
         privateFolders = [
           "copilot"

@@ -16,6 +16,30 @@ let
   stateDir = "${hcfg.stateDir}/sba";
   notesDir = "${hcfg.stateDir}/workspace/notes";
 
+  # Official plugins at the revisions Hermes' own catalog (plugin-catalog/*.yaml)
+  # pins for the version in flake.nix: update them together.
+  officialPlugin =
+    name: rev: hash:
+    pkgs.runCommand name { } ''
+      cp -r ${
+        pkgs.fetchFromGitHub {
+          owner = "NousResearch";
+          repo = "hermes-official-plugins";
+          inherit rev hash;
+        }
+      }/${name} $out
+    '';
+  # The browser_* tools, which left Hermes itself in 0.23.
+  camofoxPlugin =
+    officialPlugin "camofox" "29d4315d151fed9cd4c8c4e196f3dc5007ad4167"
+      "sha256-gQ2PulqgL9NOmeEW13YcGw/r2NHzUcITyYzFhKXVdF0=";
+  # Notifications for the phone app; idle until a phone is paired.
+  mobilePlugin =
+    officialPlugin "hermes-mobile-app-connector" "104633dfa7e0f3a8e9fe20462ddc7dd3f16c0060"
+      "sha256-WxZpnCg/JB0vYRdTt9ApMKxvHQ6d4g6FyDLwe2CIXk8=";
+  plugins =
+    lib.optional browser.enable camofoxPlugin ++ lib.optional cfg.phone.enable mobilePlugin;
+
   sandbox = import ./sandbox.nix { inherit lib; };
 
   tools = pkgs.callPackage ./tools/package.nix {
@@ -72,6 +96,7 @@ in
       enable = true;
       addToSystemPackages = true;
       extraPackages = [ tools ];
+      extraPlugins = plugins;
       workingDirectory = "${hcfg.stateDir}/workspace";
       documents."AGENTS.md" = ./agent/AGENTS.md;
 
@@ -94,6 +119,13 @@ in
         };
 
         web.search_backend = "openai-native";
+
+        # Only the plugins above: nothing is downloaded or updated at runtime.
+        plugins = {
+          enabled = map lib.getName plugins;
+          auto_update_check_hours = 0;
+        };
+        security.allow_lazy_installs = false;
 
         # Remote MCP servers for deal lookups, no account needed. Lookup tools
         # only (an allowlist): neither marks its tools read-only, and PriceWin
@@ -177,7 +209,11 @@ in
         # Hermes (own user, public internet only, signed in nowhere).
         browser.cloud_provider = lib.optionalString browser.enable "camofox";
 
-        agent.disabled_toolsets = lib.optional (!browser.enable) "browser" ++ [
+        agent.disabled_toolsets = [
+          # Hermes' own Chromium; the browser_* tools are the "camofox" toolset.
+          "browser"
+          # The phone's calendar, health, contacts and location.
+          "mobile_device"
           "computer_use"
           "image_gen"
           "video_gen"
@@ -248,6 +284,35 @@ in
       # The age field makes systemd-tmpfiles-clean delete files older than 7d.
       "d ${notesDir} 0750 ${hcfg.user} ${hcfg.group} 7d"
     ];
+
+    # Hermes upgrades its databases in place and an older version may not read
+    # them again, so the first start of each new version copies its state first.
+    # To go back: stop hermes-agent, restore the copy, then roll the system back.
+    systemd.services.hermes-snapshot = {
+      description = "Copy Hermes' state before a new version touches it";
+      requiredBy = [ "hermes-agent.service" ];
+      before = [ "hermes-agent.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        StateDirectory = "hermes-snapshots";
+        StateDirectoryMode = "0700";
+        UMask = "0077";
+      };
+      script = ''
+        cd "$STATE_DIRECTORY"
+        new=before-${builtins.substring 11 32 "${hcfg.package}"}
+        [ ! -d ${hcfg.stateDir} ] || [ -e "$new" ] || {
+          rm -rf partial
+          cp -a --reflink=auto ${hcfg.stateDir} partial
+          mv partial "$new"
+          touch "$new"
+          echo "copied to $STATE_DIRECTORY/$new"
+        }
+        # The two newest are enough.
+        ls -1dt before-* | tail -n +3 | xargs -r rm -rf --
+      '';
+    };
 
     # Git history + the _meta seed, before the gateway starts. It runs git
     # on a git dir the agent can write (config, attributes), so it gets the

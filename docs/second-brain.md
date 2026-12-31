@@ -60,6 +60,20 @@ Mail sign-in refreshes: `/var/lib/sba-office` (sba-mcp only).
 - After any skill or config change: send `/new` (sessions keep the prompt they
   started with).
 
+## The phone app
+
+"Hermes Agent" by Nous Research (Google Play `ai.nousresearch.hermes.mobile`).
+Hermes' own web listener (127.0.0.1:9120, inside the `hermes-agent` unit and its
+sandbox) is served by `tailscale serve` on port 8443 of this machine's `ts.net`
+name (`modules/second-brain/phone.nix`), so the phone needs Tailscale connected.
+In the app: Connect to a Self-Hosted Server, enter `modules.secondBrain.phone`'s
+`https://<host>:8443`, sign in through Authentik.
+
+Whoever signs in can do everything Hermes can, a terminal included: the Authentik
+app `hermes-oidc` is limited to `homelab-admin`. Never give it a public subdomain,
+a tunnel route or `tailscale funnel`. The phone's own calendar, health, contacts
+and location tools are off (`mobile_device`).
+
 ## Scheduled jobs (Hermes cron)
 
 | Job | When | What |
@@ -194,3 +208,12 @@ Hermes is pinned in `flake.nix` (`hermes-agent`, not following our nixpkgs:
 its uv2nix venv is built against the nixpkgs it locks). When bumping: read the
 changelog for config keys used in `hermes.nix` (approvals, hooks, cron,
 `mcp_servers`, stt), build, check `H status` after the switch, and send `/new`.
+Also bump the two official plugins in `hermes.nix` to the revisions in that
+version's `plugin-catalog/*.yaml` (nothing installs or updates itself). Try it
+first on a throwaway `HERMES_HOME` with the generated `hermes-config.yaml`.
+
+The first start of a new version copies `/var/lib/hermes` to
+`/var/lib/hermes-snapshots/before-<package hash>` (the two newest are kept),
+because Hermes upgrades its databases in place. To go back: stop `hermes-agent`,
+move `/var/lib/hermes` aside, copy the snapshot back with `cp -a`, and switch to
+the old configuration.

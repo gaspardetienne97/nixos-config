@@ -11,6 +11,7 @@
     ./stt.nix
     ./mcp.nix
     ./fallback.nix
+    ./phone.nix
   ];
 
   options.modules.secondBrain = {
