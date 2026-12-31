@@ -10,7 +10,7 @@ from .common import ToolError
 
 TIMEOUT = 60
 # A recipe import may wait on Tandoor's AI (180 s) or the browser helper (90 s).
-SLOW = {"recipes_import": 230}
+SLOW = {"recipes_import": 230, "recipes_edit": 180}
 
 
 async def _call(sock: Path, tool: str, args: dict[str, Any], timeout: int) -> Any:

@@ -81,7 +81,7 @@ def tan(tmp_path, monkeypatch):
 def test_search_links_to_tandoor(tan):
     t, _ = tan
     assert t.search("lentil", 5) == [{"id": 7, "name": "Lentil soup", "description": "", "servings": 4,
-                                      "url": "https://recipes.example.com/view/recipe/7"}]  # fmt: skip
+                                      "picture": False, "url": "https://recipes.example.com/view/recipe/7"}]  # fmt: skip
 
 
 def test_import_saves_the_scraped_recipe_and_its_picture(tan):
@@ -316,3 +316,126 @@ def test_a_saved_recipe_gets_a_picture(tan, web):
         assert code is None or err.value.code == code
     with pytest.raises(ToolError):
         t.set_picture(99, "https://pics.example.com/f.jpg")  # no such recipe
+
+
+FLAGS = {"fail_after": 0, "ignore": False}
+SOUP = {
+    "id": 8, "name": "Soup", "description": "", "servings": 1, "servings_text": "", "image": None,
+    "steps": [
+        {"id": 80, "instruction": "Simmer.", "step_recipe": None, "ingredients": [
+            {"id": 800, "food": {"id": 1, "name": "flour"}, "unit": {"id": 2, "name": "cup"}, "amount": 20.0,
+             "note": "sifted", "order": 0, "is_header": False, "no_amount": False},
+            {"id": 801, "food": {"id": 3, "name": "For the sauce"}, "unit": None, "amount": 0.0,
+             "note": "", "order": 1, "is_header": False, "no_amount": True},
+        ]},
+        {"id": 81, "instruction": "Serve.", "step_recipe": None, "ingredients": []},
+    ],
+}  # fmt: skip
+
+
+@pytest.fixture
+def book(tmp_path, monkeypatch):
+    """A Tandoor holding SOUP that applies PATCHes; `writes` is what was sent."""
+    recipe, writes = json.loads(json.dumps(SOUP)), []
+
+    def request(method, url, params=None, json=None, **_):
+        kind, pk = urlsplit(url).path.strip("/").split("/")[1:3]
+        if method == "GET":
+            return _Resp(200, recipe)
+        assert method == "PATCH"
+        if FLAGS["fail_after"] and len(writes) == FLAGS["fail_after"]:
+            return _Resp(500, None)
+        writes.append((f"{kind}/{pk}", json))
+        if FLAGS["ignore"]:
+            return _Resp(200, {})
+        if kind == "recipe":
+            recipe.update(json)
+        elif kind == "step":
+            step = next(s for s in recipe["steps"] if s["id"] == int(pk))
+            step.update({**json, **({"ingredients": [{"id": 900 + n, **i} for n, i in enumerate(json["ingredients"])]}
+                                    if "ingredients" in json else {})})  # fmt: skip
+        else:
+            next(i for s in recipe["steps"] for i in s["ingredients"] if i["id"] == int(pk)).update(json)
+        return _Resp(200, {})
+
+    FLAGS.update(fail_after=0, ignore=False)
+    monkeypatch.setattr(tandoor.requests, "request", request)
+    tok = tmp_path / "tok"
+    tok.write_text("tda_k3y")
+    return tandoor.Tandoor(BASE, tok, "https://recipes.example.com"), writes
+
+
+def test_an_edit_writes_only_what_changes_and_shows_old_and_new(book):
+    t, writes = book
+    out = t.edit(8, {"name": "Soup", "servings": 6, "steps": [{"id": 80, "ingredients": [{"id": 800, "amount": 2, "unit": "cup"}]}]})
+    assert writes == [("recipe/8", {"servings": 6}), ("ingredient/800", {"amount": 2, "no_amount": False})]
+    assert out["edited"] is True and "not_saved" not in out and out["servings"] == 6
+    assert out["changed"] == [
+        {"field": "servings", "before": 1, "after": 6},
+        {"field": "ingredient", "id": 800, "before": {"amount": 20.0}, "after": {"amount": 2}},
+    ]
+    assert out["steps"][0]["ingredients"][0] == {"id": 800, "food": "flour", "amount": 2, "unit": "cup", "note": "sifted"}
+
+
+def test_changing_a_food_never_renames_it_for_other_recipes(book):
+    t, writes = book
+    t.edit(8, {"steps": [{"id": 80, "ingredients": [{"id": 800, "food": "rice flour", "unit": None}]}]})
+    assert writes == [("ingredient/800", {"food": {"name": "rice flour"}, "unit": None})]
+
+
+def test_ingredients_are_added_and_removed_before_single_edits(book):
+    t, writes = book
+    out = t.edit(8, {"steps": [{"id": 80, "instruction": "Simmer 1 hour.", "ingredients": [
+        {"id": 800, "amount": 2}, {"id": 801, "remove": True}, {"food": "salt", "amount": 1, "unit": "tsp"}]}]})  # fmt: skip
+    assert [w[0] for w in writes] == ["step/80", "ingredient/800"]
+    sent = writes[0][1]
+    assert sent["instruction"] == "Simmer 1 hour."
+    assert [(i.get("id"), i["food"], i["order"]) for i in sent["ingredients"]] == [
+        (800, {"id": 1, "name": "flour"}, 0), (None, {"name": "salt"}, 2)]  # fmt: skip
+    assert [i["food"] for i in out["steps"][0]["ingredients"]] == ["flour", "salt"] and "not_saved" not in out
+
+
+def test_an_edit_that_says_the_same_writes_nothing(book):
+    t, writes = book
+    assert t.edit(8, {"servings": 1, "steps": [{"id": 80, "ingredients": [{"id": 800, "amount": 20}]}]})["edited"] is False
+    assert writes == []
+
+
+@pytest.mark.parametrize("changes", [
+    {"private": True}, {"name": " "}, {"servings": 0}, {"servings": 2.5}, {"servings": True}, {"name": "x" * 129}, {"steps": {}},
+    {"steps": [{"id": 99, "instruction": "x"}]}, {"steps": [{"id": 80}, {"id": 80}]},
+    {"steps": [{"id": 81, "ingredients": [{"id": 800, "amount": 1}]}]},
+    {"steps": [{"id": 80, "ingredients": [{"amount": 1}]}]},
+    {"steps": [{"id": 80, "ingredients": [{"id": 800, "amount": "2"}]}]},
+    {"steps": [{"id": 80, "ingredients": [{"id": 800, "amount": -1}]}]},
+    {"steps": [{"id": 80, "ingredients": [{"id": 800, "remove": True, "amount": 1}]}]},
+])  # fmt: skip
+def test_a_bad_edit_is_refused_before_anything_is_written(book, changes):
+    t, writes = book
+    with pytest.raises(ToolError) as err:
+        t.edit(8, {"description": "new", **changes})
+    assert err.value.code == INVALID and writes == []
+
+
+def test_a_failure_midway_says_how_far_it_got(book):
+    t, writes = book
+    FLAGS["fail_after"] = 1
+    with pytest.raises(ToolError, match="1 of 2 writes were made"):
+        t.edit(8, {"servings": 6, "steps": [{"id": 81, "instruction": "Eat."}]})
+
+
+def test_a_change_tandoor_ignores_is_reported(book):
+    t, _ = book
+    FLAGS["ignore"] = True
+    assert t.edit(8, {"servings": 6})["not_saved"] == [{"field": "servings", "before": 1, "after": 6}]
+
+
+def test_every_recipe_without_a_picture_is_found(tmp_path, monkeypatch):
+    pages = {1: ([{"id": 1, "name": "A", "image": "/a.jpg"}, {"id": 2, "name": "B", "image": None}], "more"),
+             2: ([{"id": 3, "name": "C", "image": None}], None)}  # fmt: skip
+    monkeypatch.setattr(tandoor.requests, "request", lambda *a, params=None, **k: _Resp(
+        200, {"results": pages[params["page"]][0], "next": pages[params["page"]][1]}))  # fmt: skip
+    tok = tmp_path / "tok"
+    tok.write_text("tda_k3y")
+    found = tandoor.Tandoor(BASE, tok, "https://recipes.example.com").search("", 10, no_picture=True)
+    assert [r["id"] for r in found] == [2, 3]

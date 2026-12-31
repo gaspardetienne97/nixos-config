@@ -106,9 +106,12 @@ H cron list --all
 journalctl -u hermes-agent -f
 journalctl -u 'sba-*' -u 'sba-stt@*' --since -1h
 
-sudo -u hermes sba-proposals            # review Hermes's proposed skill edits
-sudo -u hermes sba-proposals done <id>  # after applying one to skills/ in git
-sudo -u hermes sba-inbox list           # what the librarian will file tonight
+# The sba-* commands are on Hermes's PATH only, so give the full path:
+S=/etc/profiles/per-user/hermes/bin
+sudo -u hermes $S/sba-proposals                      # review Hermes's proposals
+sudo -u hermes $S/sba-proposals done <id>            # after applying one in git
+sudo -u hermes $S/sba-proposals reject <id> '<why>'  # not applied
+sudo -u hermes $S/sba-inbox list                     # what the librarian will file tonight
 sudo systemctl start sba-index          # rebuild the search index now
 ```
 
@@ -119,7 +122,7 @@ committed as "Devices".
 ```bash
 G() { sudo -u hermes git --git-dir=/var/lib/hermes/sba/vault.git --work-tree=/vault/datastorage/obsidian "$@"; }
 G log --format='%h %an %s %(trailers:key=Sb-Client,valueonly)' | head -20
-sudo -u hermes sba-undo <hash>          # what Telegram's "undo <hash>" runs
+sudo -u hermes $S/sba-undo <hash>       # what Telegram's "undo <hash>" runs
 ```
 
 Prefer `sba-undo` over `git revert`: it commits pending agent writes first and

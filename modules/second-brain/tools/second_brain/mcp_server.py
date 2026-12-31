@@ -223,15 +223,29 @@ def build(cfg: Config, *, local: bool, clients: dict[str, dict[str, str]] | None
 
         @app.tool()
         @_errors
-        def recipes_search(query: str = "", limit: int = 10) -> list[dict[str, Any]]:
-            """Search the owner's saved Tandoor recipes."""
-            return recipes.search(query, limit)
+        def recipes_search(query: str = "", limit: int = 10, no_picture: bool = False) -> list[dict[str, Any]]:
+            """Search the owner's saved Tandoor recipes. no_picture=true: every match
+            that has no picture (limit does not apply)."""
+            return recipes.search(query, limit, no_picture)
 
         @app.tool()
         @_errors
         def recipes_read(id: int) -> dict[str, Any]:  # noqa: A002
-            """Read ingredients and instructions for a Tandoor recipe by search result ID."""
+            """Read ingredients and instructions for a Tandoor recipe by search result ID.
+            The step and ingredient ids are what recipes_edit takes."""
             return recipes.read(id)
+
+        @app.tool()
+        @_errors
+        def recipes_edit(id: int, changes: dict[str, Any]) -> dict[str, Any]:  # noqa: A002
+            """Correct a saved Tandoor recipe in place. `changes` holds only what changes:
+            name, description, servings (whole number), servings_text, and steps:
+            [{id, instruction, ingredients: [{id, food, amount, unit, note}]}] with the ids
+            from recipes_read. An ingredient without an id is added; {id, remove: true}
+            removes one. Returns each old and new value and the recipe read back;
+            `not_saved` lists changes Tandoor did not keep."""
+            writer(None)  # counts against the write rate limit
+            return recipes.edit(id, changes)
 
         @app.tool()
         @_errors

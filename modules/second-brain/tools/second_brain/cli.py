@@ -658,8 +658,12 @@ def recipes_main() -> None:
     find = sub.add_parser("search")
     find.add_argument("query", nargs="?", default="")
     find.add_argument("--limit", type=int, default=10)
+    find.add_argument("--no-picture", action="store_true", help="every match that has no picture")
     read = sub.add_parser("read")
     read.add_argument("id", type=int)
+    edit = sub.add_parser("edit", help="correct a saved recipe in place")
+    edit.add_argument("id", type=int)
+    edit.add_argument("changes_file", help="a JSON file with only what changes (ids from read)")
     imp = sub.add_parser("import", help="save a recipe into Tandoor: from a web page, text, or a photo/PDF")
     imp.add_argument("url", nargs="?")
     src = imp.add_argument_group("instead of a URL (read by Tandoor's AI import)")
@@ -677,8 +681,16 @@ def recipes_main() -> None:
 
     if args.cmd == "search":
         run_cli(lambda: {"recipes": mcp_local.call(
-            config().mcp_socket, "recipes_search", {"query": args.query, "limit": args.limit},
+            config().mcp_socket, "recipes_search", {"query": args.query, "limit": args.limit, "no_picture": args.no_picture},
         )})
+    elif args.cmd == "edit":
+        def changes() -> dict[str, Any]:
+            try:
+                return json.loads(Path(args.changes_file).read_text())
+            except (OSError, ValueError) as err:
+                raise ToolError(f"cannot read the changes file: {err}", code=INVALID) from None
+
+        run_cli(lambda: mcp_local.call(config().mcp_socket, "recipes_edit", {"id": args.id, "changes": changes()}))
     elif args.cmd == "import":
         def source() -> dict[str, Any]:
             text = Path(args.text_file).read_text() if args.text_file else args.text
